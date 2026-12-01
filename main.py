@@ -1,4 +1,5 @@
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -12,10 +13,34 @@ from auth import (
     verify_password,
 )
 from database import SessionLocal
-from i18n import get_translator
+from exceptions import (
+    AppError,
+    ExpenseNotFoundError,
+    InvalidCredentialsError,
+    InvalidRefreshTokenError,
+    RefreshTokenMissingError,
+    UsernameTakenError,
+)
+from i18n import get_language, get_translator, translations
 from models import User
 
 app = FastAPI()
+
+
+@app.exception_handler(AppError)
+async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
+    """Turn any AppError into one consistent, translated JSON response."""
+    language = get_language(request, request.query_params.get("lang"))
+    _ = translations[language].gettext
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "status": exc.status_code,
+            "code": exc.code,
+            "message": _(exc.message),
+            "details": exc.details,
+        },
+    )
 
 
 def get_db():
@@ -79,16 +104,16 @@ def get_all_expenses():
 
 
 @app.get("/expenses/{expense_id}", response_model=ExpenseOut)
-def get_expense(expense_id: int, _=Depends(get_translator)):
+def get_expense(expense_id: int):
     if expense_id not in expenses:
-        raise HTTPException(status_code=404, detail=_("Expense not found"))
+        raise ExpenseNotFoundError(expense_id)
     return expenses[expense_id]
 
 
 @app.put("/expenses/{expense_id}", response_model=ExpenseOut)
-def update_expense(expense_id: int, expense: ExpenseIn, _=Depends(get_translator)):
+def update_expense(expense_id: int, expense: ExpenseIn):
     if expense_id not in expenses:
-        raise HTTPException(status_code=404, detail=_("Expense not found"))
+        raise ExpenseNotFoundError(expense_id)
     expenses[expense_id] = {
         "id": expense_id,
         "description": expense.description,
@@ -101,16 +126,16 @@ def update_expense(expense_id: int, expense: ExpenseIn, _=Depends(get_translator
 @app.delete("/expenses/{expense_id}")
 def delete_expense(expense_id: int, _=Depends(get_translator)):
     if expense_id not in expenses:
-        raise HTTPException(status_code=404, detail=_("Expense not found"))
+        raise ExpenseNotFoundError(expense_id)
     del expenses[expense_id]
     return {"detail": _("Expense deleted successfully")}
 
 
 @app.post("/register", status_code=201)
-def register(data: UserRegister, db: Session = Depends(get_db), _=Depends(get_translator)):
+def register(data: UserRegister, db: Session = Depends(get_db)):
     existing = db.query(User).filter(User.username == data.username).first()
     if existing:
-        raise HTTPException(status_code=400, detail=_("Username already taken"))
+        raise UsernameTakenError(username=data.username)
 
     user = User(
         name=data.name,
@@ -130,7 +155,7 @@ def login(
     user = db.query(User).filter(User.username == data.username).first()
 
     if not user or not verify_password(data.password, user.hashed_password):
-        raise HTTPException(status_code=401, detail=_("Invalid username or password"))
+        raise InvalidCredentialsError()
 
     access_token = create_access_token(user.username)
     refresh_token = create_refresh_token(user.username)
@@ -160,11 +185,11 @@ def login(
 def refresh(request: Request, response: Response, _=Depends(get_translator)):
     token = request.cookies.get("refresh_token")
     if not token:
-        raise HTTPException(status_code=401, detail=_("Refresh token missing"))
+        raise RefreshTokenMissingError()
 
     payload = decode_token(token)
     if not payload or payload.get("type") != "refresh":
-        raise HTTPException(status_code=401, detail=_("Invalid or expired refresh token"))
+        raise InvalidRefreshTokenError()
 
     new_access_token = create_access_token(payload["sub"])
 
