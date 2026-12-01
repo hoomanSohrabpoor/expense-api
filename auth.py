@@ -1,12 +1,13 @@
 from datetime import datetime, timedelta, timezone
-from jose import jwt, JWTError
+
+from jose import JWTError, jwt
 from passlib.context import CryptContext
 
 # --- تنظیمات ---
 SECRET_KEY = "your-secret-key-change-this-in-production"
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 15      # عمر کوتاه
-REFRESH_TOKEN_EXPIRE_DAYS = 7         # عمر بلند
+ACCESS_TOKEN_EXPIRE_MINUTES = 15  # عمر کوتاه
+REFRESH_TOKEN_EXPIRE_DAYS = 7  # عمر بلند
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 

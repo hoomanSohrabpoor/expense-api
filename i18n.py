@@ -9,9 +9,7 @@ DEFAULT_LANGUAGE = "en"
 
 # بارگذاری همه‌ی ترجمه‌ها یک بار، هنگام شروع برنامه
 translations = {
-    lang: gettext.translation(
-        "messages", localedir=LOCALES_DIR, languages=[lang], fallback=True
-    )
+    lang: gettext.translation("messages", localedir=LOCALES_DIR, languages=[lang], fallback=True)
     for lang in SUPPORTED_LANGUAGES
 }
 

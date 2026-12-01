@@ -1,20 +1,22 @@
-from fastapi import FastAPI, HTTPException, Response, Request, Depends
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from database import SessionLocal
-from models import User
-from i18n import get_translator
 from auth import (
-    hash_password,
-    verify_password,
+    ACCESS_TOKEN_EXPIRE_MINUTES,
+    REFRESH_TOKEN_EXPIRE_DAYS,
     create_access_token,
     create_refresh_token,
     decode_token,
-    ACCESS_TOKEN_EXPIRE_MINUTES,
-    REFRESH_TOKEN_EXPIRE_DAYS,
+    hash_password,
+    verify_password,
 )
+from database import SessionLocal
+from i18n import get_translator
+from models import User
+
 app = FastAPI()
+
 
 def get_db():
     db = SessionLocal()
@@ -23,12 +25,15 @@ def get_db():
     finally:
         db.close()
 
+
 expenses = {}
 next_id = 1
+
 
 @app.get("/")
 def home(_=Depends(get_translator)):
     return {"message": _("Welcome to the Expense API")}
+
 
 class ExpenseIn(BaseModel):
     description: str = Field(min_length=1, max_length=100)
@@ -41,6 +46,7 @@ class ExpenseOut(BaseModel):
     description: str
     amount: float
     category: str
+
 
 class UserRegister(BaseModel):
     name: str = Field(min_length=1, max_length=50)
@@ -60,7 +66,7 @@ def create_expense(expense: ExpenseIn):
         "id": next_id,
         "description": expense.description,
         "amount": expense.amount,
-        "category": expense.category
+        "category": expense.category,
     }
     expenses[next_id] = new_expense
     next_id += 1
@@ -99,6 +105,7 @@ def delete_expense(expense_id: int, _=Depends(get_translator)):
     del expenses[expense_id]
     return {"detail": _("Expense deleted successfully")}
 
+
 @app.post("/register", status_code=201)
 def register(data: UserRegister, db: Session = Depends(get_db), _=Depends(get_translator)):
     existing = db.query(User).filter(User.username == data.username).first()
@@ -114,8 +121,12 @@ def register(data: UserRegister, db: Session = Depends(get_db), _=Depends(get_tr
     db.commit()
     db.refresh(user)
     return {"id": user.id, "username": user.username}
+
+
 @app.post("/login")
-def login(data: UserLogin, response: Response, db: Session = Depends(get_db), _=Depends(get_translator)):
+def login(
+    data: UserLogin, response: Response, db: Session = Depends(get_db), _=Depends(get_translator)
+):
     user = db.query(User).filter(User.username == data.username).first()
 
     if not user or not verify_password(data.password, user.hashed_password):
@@ -144,6 +155,7 @@ def login(data: UserLogin, response: Response, db: Session = Depends(get_db), _=
 
     return {"detail": _("Login successful")}
 
+
 @app.post("/refresh")
 def refresh(request: Request, response: Response, _=Depends(get_translator)):
     token = request.cookies.get("refresh_token")
@@ -166,6 +178,7 @@ def refresh(request: Request, response: Response, _=Depends(get_translator)):
     )
 
     return {"detail": _("Access token refreshed")}
+
 
 @app.post("/logout")
 def logout(response: Response, _=Depends(get_translator)):
