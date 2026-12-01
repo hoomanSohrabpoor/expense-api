@@ -4,3 +4,4 @@ venv/
 .venv/
 *.db
 .ruff_cache/
+.pytest_cache/

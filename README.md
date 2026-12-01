@@ -18,6 +18,8 @@ It covers the core parts of a real backend: CRUD endpoints, request/response val
 - [Database](#database)
 - [Authentication (JWT + HttpOnly Cookies)](#authentication-jwt--httponly-cookies)
 - [Multi-language Support (i18n)](#multi-language-support-i18n)
+- [Error Handling](#error-handling)
+- [Testing](#testing)
 - [Code Quality (Lint and Format)](#code-quality-lint-and-format)
 - [Known Limitations](#known-limitations)
 
@@ -32,6 +34,8 @@ It covers the core parts of a real backend: CRUD endpoints, request/response val
 - **Database migrations** — managed with Alembic
 - **JWT authentication** — short-lived access token and long-lived refresh token, stored in secure HttpOnly cookies
 - **Multi-language responses** — English and Persian, detected from a query parameter or the `Accept-Language` header
+- **Structured error handling** — custom exception classes and one exception handler that returns every error in the same JSON shape
+- **Automated tests** — 37 tests with pytest and TestClient, covering both error and success paths
 - **Lint and format** — consistent code style enforced with Ruff, with an optional pre-commit hook
 
 ---
@@ -49,6 +53,7 @@ It covers the core parts of a real backend: CRUD endpoints, request/response val
 | JWT | python-jose |
 | Password hashing | passlib + bcrypt |
 | Translations | gettext + Babel |
+| Testing | pytest + TestClient |
 | Lint and format | Ruff |
 
 ---
@@ -70,10 +75,16 @@ expense-api/
 ├── models.py                 # SQLAlchemy models (tables)
 ├── auth.py                   # password hashing and JWT helpers
 ├── i18n.py                   # translation loading and language detection
+├── exceptions.py             # custom error classes
+├── tests/                    # automated tests
+│   ├── conftest.py           # test client with a clean in-memory database
+│   ├── test_exceptions.py    # tests for the error classes
+│   ├── test_expenses.py      # tests for the expense endpoints
+│   └── test_auth.py          # tests for the auth endpoints
 ├── alembic.ini               # Alembic configuration
-├── pyproject.toml            # Ruff lint and format settings
+├── pyproject.toml            # Ruff and pytest settings
 ├── .pre-commit-config.yaml   # runs Ruff automatically before each commit
-├── requirements-dev.txt      # development tools (Ruff, pre-commit)
+├── requirements-dev.txt      # development tools (Ruff, pre-commit, pytest, httpx)
 └── README.md
 ```
 
@@ -287,14 +298,16 @@ POST /logout    → deletes both cookies
 - Tokens are signed with `HS256`. Any change to a token makes its signature invalid.
 - The login error is the same for a wrong username and a wrong password, so an attacker cannot find out which usernames exist.
 
-### Error handling
+### Auth errors
 
-| Situation | Status | Message |
+All auth errors use the structured format described in [Error Handling](#error-handling).
+
+| Situation | Status | Code |
 |---|---|---|
-| Username already exists | `400` | `Username already taken` |
-| Wrong username or password | `401` | `Invalid username or password` |
-| Refresh cookie missing | `401` | `Refresh token missing` |
-| Token expired, changed, or wrong type | `401` | `Invalid or expired refresh token` |
+| Username already exists | `400` | `username_taken` |
+| Wrong username or password | `401` | `invalid_credentials` |
+| Refresh cookie missing | `401` | `refresh_token_missing` |
+| Token expired, changed, or wrong type | `401` | `invalid_refresh_token` |
 
 ---
 
@@ -367,6 +380,180 @@ def get_expense(expense_id: int, _=Depends(get_translator)):
 - **Right-to-left text.** Persian is written right to left. Mixed with English words (like `API`), it can look out of order in a raw JSON view. The data is correct; displaying RTL text is the client's job.
 - **Load once, not per request.** Reading translation files on every request would be slow.
 - **Only user-facing text is translated.** Field names, error codes, and logs stay in English so clients and developers can depend on them.
+
+---
+
+## Error Handling
+
+Errors are handled in one place instead of being built by hand inside every endpoint.
+
+### Error response format
+
+Every error the API raises returns the same JSON shape:
+
+```json
+{
+  "status": 404,
+  "code": "expense_not_found",
+  "message": "Expense not found",
+  "details": {"expense_id": 99}
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `status` | The HTTP status code, repeated in the body for convenience |
+| `code` | A stable, machine-readable error name. It is **never translated**, so client apps can safely check it |
+| `message` | A human-readable message, **translated** into the user's language |
+| `details` | Extra information about the error (for example, which ID was not found) |
+
+The same request with `?lang=fa`:
+
+```json
+{
+  "status": 404,
+  "code": "expense_not_found",
+  "message": "هزینه پیدا نشد",
+  "details": {"expense_id": 99}
+}
+```
+
+### How it works
+
+**1. Custom error classes** (`exceptions.py`)
+
+All errors inherit from one base class, `AppError`. Each subclass only declares its status, code, and message:
+
+```python
+class ExpenseNotFoundError(AppError):
+    status_code = 404
+    code = "expense_not_found"
+    message = "Expense not found"
+
+    def __init__(self, expense_id: int):
+        super().__init__(expense_id=expense_id)
+        self.expense_id = expense_id
+```
+
+**2. Endpoints just raise the error**
+
+```python
+@app.get("/expenses/{expense_id}")
+def get_expense(expense_id: int):
+    if expense_id not in expenses:
+        raise ExpenseNotFoundError(expense_id)
+    return expenses[expense_id]
+```
+
+The endpoint does not build the response or translate the message. It only says *what* went wrong.
+
+**3. One exception handler** (`main.py`)
+
+```python
+@app.exception_handler(AppError)
+async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
+    language = get_language(request, request.query_params.get("lang"))
+    _ = translations[language].gettext
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "status": exc.status_code,
+            "code": exc.code,
+            "message": _(exc.message),
+            "details": exc.details,
+        },
+    )
+```
+
+FastAPI calls this handler whenever any `AppError` subclass is raised. It decides the response format and translates the message.
+
+### All errors
+
+| Class | Status | Code | Used by |
+|---|---|---|---|
+| `ExpenseNotFoundError` | `404` | `expense_not_found` | `GET`, `PUT`, `DELETE /expenses/{id}` |
+| `UsernameTakenError` | `400` | `username_taken` | `POST /register` |
+| `InvalidCredentialsError` | `401` | `invalid_credentials` | `POST /login` |
+| `RefreshTokenMissingError` | `401` | `refresh_token_missing` | `POST /refresh` |
+| `InvalidRefreshTokenError` | `401` | `invalid_refresh_token` | `POST /refresh` |
+
+### Why this design
+
+- **One response format.** Clients handle every error the same way.
+- **One place to change.** To change the error format, edit only the handler, not every endpoint.
+- **Clean endpoints.** Endpoints describe the problem; they do not format responses.
+- **Separate code and message.** Apps check `code` (stable), and show `message` (translated) to the user.
+- **Adding an error is easy.** Create a new `AppError` subclass, add its `message` to the `.po` files, and raise it. The handler already supports it.
+
+### Adding a new error
+
+1. Add a subclass to `exceptions.py`:
+   ```python
+   class CategoryNotFoundError(AppError):
+       status_code = 404
+       code = "category_not_found"
+       message = "Category not found"
+   ```
+2. Add `"Category not found"` and its translation to every `.po` file, then compile them.
+3. Raise it in the endpoint: `raise CategoryNotFoundError(category_id=category_id)`.
+
+A test (`test_every_error_message_has_a_persian_translation`) fails automatically if step 2 is forgotten.
+
+---
+
+## Testing
+
+Tests use **pytest** and FastAPI's **TestClient**, which sends requests to the app without running a real server.
+
+### Setup and run
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+Use `pytest -v` to see the name of every test.
+
+### Test isolation
+
+`tests/conftest.py` gives every test a **clean environment**:
+
+- A fresh **in-memory SQLite database** replaces the real one through FastAPI's `dependency_overrides`. Tests never read or change `expenses.db`.
+- The in-memory expense store is emptied, and the ID counter is reset to `1`.
+
+So tests do not depend on each other and can run in any order.
+
+### What is tested (37 tests)
+
+**Error cases** — the custom exception is raised and handled correctly:
+
+- Requesting a missing expense returns `404` with the full structured error
+- Deleting a missing expense returns `404` with an error message
+- Updating a missing expense returns `404`
+- An expense is not found after it is deleted
+- The error message is translated with `?lang=fa` and with the `Accept-Language` header
+- The error `code` is the same in every language
+- Duplicate username returns `400`; wrong login returns `401`
+- The login error is identical for a wrong password and an unknown user
+- Refresh with no cookie, an invalid token, or an **access** token returns `401`
+
+**Success cases** — the exception is **not** triggered on valid requests:
+
+- Home, create, get, list, update, and delete expenses
+- Register, login (both HttpOnly cookies are set), refresh, and logout
+
+**Error classes** — unit tests for `exceptions.py`:
+
+- `ExpenseNotFoundError` carries the right status, code, and ID
+- Every error class has a Persian translation for its message
+
+**Boundaries:**
+
+- Invalid input still returns Pydantic's `422`, so the custom handler does not hide validation errors
+
+### Checking that the tests really work
+
+A test that always passes proves nothing. To confirm these tests catch real problems, the exception handler was temporarily disabled: **14 tests failed**. With the handler restored, all 37 pass.
 
 ---
 
@@ -448,5 +635,5 @@ This is a learning project. These points are known and are the next steps:
 - **Expenses are stored in memory.** The database tables for expenses exist, but the expense endpoints still use an in-memory dictionary, so expenses are lost when the server restarts. Users are stored in the database.
 - **Expense endpoints are not protected.** They do not require login yet.
 - **The secret key is in the code.** `SECRET_KEY` in `auth.py` must be moved to an environment variable before production.
-- **Validation errors are not translated.** Pydantic's automatic `422` messages are always in English. Translating them needs a custom exception handler.
+- **Validation errors use a different format.** Pydantic's automatic `422` errors keep FastAPI's default shape (`{"detail": [...]}`) instead of the structured error format, and their messages are always in English. Bringing them into the same format needs a handler for `RequestValidationError`.
 - **No refresh token rotation or revocation.** A stolen refresh token stays valid until it expires.
