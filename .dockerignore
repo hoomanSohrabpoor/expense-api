@@ -1,0 +1,14 @@
+.git
+.gitignore
+.env
+__pycache__/
+*.pyc
+venv/
+.venv/
+*.db
+.pytest_cache/
+.ruff_cache/
+tests/
+docs/
+requirements-dev.txt
+.pre-commit-config.yaml

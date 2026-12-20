@@ -1,8 +1,8 @@
 # Expense Management API
 
-A REST API for managing expenses, built with **FastAPI**.
+A REST API for managing expenses, built with **FastAPI** and ready to run with **Docker**.
 
-It covers the core parts of a real backend: CRUD endpoints, request/response validation with **Pydantic**, a relational database with **SQLAlchemy** and **Alembic** migrations, **JWT** authentication stored in **HttpOnly cookies**, and **multi-language** responses (English and Persian).
+It covers the core parts of a real backend: CRUD endpoints, request/response validation with **Pydantic**, a relational database with **SQLAlchemy** and **Alembic** migrations, **JWT** authentication stored in **HttpOnly cookies**, **multi-language** responses (English and Persian), **Redis** caching, and a **Docker** setup with PostgreSQL.
 
 ---
 
@@ -13,9 +13,12 @@ It covers the core parts of a real backend: CRUD endpoints, request/response val
 - [Project Structure](#project-structure)
 - [Installation](#installation)
 - [Running the App](#running-the-app)
+- [Configuration](#configuration)
+- [Running with Docker](#running-with-docker)
 - [API Endpoints](#api-endpoints)
 - [Validation](#validation)
 - [Database](#database)
+- [Caching (Redis)](#caching-redis)
 - [Authentication (JWT + HttpOnly Cookies)](#authentication-jwt--httponly-cookies)
 - [Multi-language Support (i18n)](#multi-language-support-i18n)
 - [Error Handling](#error-handling)
@@ -35,7 +38,9 @@ It covers the core parts of a real backend: CRUD endpoints, request/response val
 - **JWT authentication** — short-lived access token and long-lived refresh token, stored in secure HttpOnly cookies
 - **Multi-language responses** — English and Persian, detected from a query parameter or the `Accept-Language` header
 - **Structured error handling** — custom exception classes and one exception handler that returns every error in the same JSON shape
-- **Automated tests** — 37 tests with pytest and TestClient, covering both error and success paths
+- **Automated tests** — 46 tests with pytest and TestClient, covering error paths, success paths, and caching
+- **Docker** — Dockerfile and docker-compose with PostgreSQL and Redis, configured through environment variables
+- **Redis cache** — expense reads are cached and cleared on every change; the app still works if Redis is down
 - **Lint and format** — consistent code style enforced with Ruff, with an optional pre-commit hook
 
 ---
@@ -49,11 +54,13 @@ It covers the core parts of a real backend: CRUD endpoints, request/response val
 | Validation | Pydantic |
 | ORM | SQLAlchemy |
 | Migrations | Alembic |
-| Database | SQLite |
+| Database | SQLite (local), PostgreSQL (Docker) |
+| Cache | Redis |
 | JWT | python-jose |
 | Password hashing | passlib + bcrypt |
 | Translations | gettext + Babel |
 | Testing | pytest + TestClient |
+| Containers | Docker + Docker Compose |
 | Lint and format | Ruff |
 
 ---
@@ -71,16 +78,25 @@ expense-api/
 │   ├── en/LC_MESSAGES/       # English (messages.po / messages.mo)
 │   └── fa/LC_MESSAGES/       # Persian (messages.po / messages.mo)
 ├── main.py                   # FastAPI app and all endpoints
+├── config.py                 # settings read from environment variables
 ├── database.py               # database engine, session, Base
 ├── models.py                 # SQLAlchemy models (tables)
 ├── auth.py                   # password hashing and JWT helpers
 ├── i18n.py                   # translation loading and language detection
 ├── exceptions.py             # custom error classes
+├── cache.py                  # optional Redis cache
 ├── tests/                    # automated tests
-│   ├── conftest.py           # test client with a clean in-memory database
+│   ├── conftest.py           # test client with a clean database and a fake Redis
 │   ├── test_exceptions.py    # tests for the error classes
 │   ├── test_expenses.py      # tests for the expense endpoints
+│   ├── test_cache.py         # tests for the Redis cache
 │   └── test_auth.py          # tests for the auth endpoints
+├── Dockerfile                # how the app image is built
+├── docker-compose.yml        # api + PostgreSQL + Redis
+├── .dockerignore             # files kept out of the image
+├── .env.example             # template for the .env file
+├── .gitattributes           # keeps Docker files with Linux line endings
+├── requirements.txt          # app dependencies (pinned versions)
 ├── alembic.ini               # Alembic configuration
 ├── pyproject.toml            # Ruff and pytest settings
 ├── .pre-commit-config.yaml   # runs Ruff automatically before each commit
@@ -102,7 +118,7 @@ cd expense-api
 **2. Install dependencies**
 
 ```bash
-pip install fastapi uvicorn sqlalchemy alembic "python-jose[cryptography]" "passlib[bcrypt]" "bcrypt==4.0.1" babel
+pip install -r requirements.txt
 ```
 
 > `bcrypt` is pinned to `4.0.1` because `passlib 1.7.4` is not compatible with `bcrypt 5.x` (it fails with `password cannot be longer than 72 bytes`).
@@ -140,6 +156,84 @@ Then open:
 
 ---
 
+## Configuration
+
+All settings are read from **environment variables** in `config.py`, so the same code runs on your computer and in Docker without changes.
+
+| Variable | Default (local) | In Docker | Purpose |
+|---|---|---|---|
+| `DATABASE_URL` | `sqlite:///./expenses.db` | PostgreSQL URL | Which database to use |
+| `REDIS_URL` | empty (cache off) | `redis://redis:6379/0` | Where Redis is; empty turns the cache off |
+| `CACHE_TTL_SECONDS` | `60` | from `.env` | How long cached responses live |
+| `SECRET_KEY` | a development key | from `.env` | Signs the JWT tokens |
+
+> The default `SECRET_KEY` is only for local development. Always set a real one in `.env`.
+
+Alembic reads the same `DATABASE_URL`, so migrations always run against the same database as the app.
+
+---
+
+## Running with Docker
+
+### Services
+
+| Service | Image | Role |
+|---|---|---|
+| `api` | built from `Dockerfile` | The FastAPI app |
+| `db` | `postgres:17-alpine` | PostgreSQL database |
+| `redis` | `redis:7-alpine` | Cache |
+
+### Start
+
+```bash
+cp .env.example .env        # then edit .env and set real values
+docker compose up --build
+```
+
+Then open http://localhost:8000/docs, or check http://localhost:8000/health:
+
+```json
+{"status": "ok", "database": "ok", "cache": "ok"}
+```
+
+### What happens on start
+
+1. `db` and `redis` start. Each has a **healthcheck**.
+2. `api` waits until both are healthy (`depends_on: condition: service_healthy`).
+3. `api` runs `alembic upgrade head`, so the PostgreSQL tables are created or updated.
+4. `api` starts Uvicorn on port 8000.
+
+### Useful commands
+
+```bash
+docker compose logs -f api   # follow the app logs
+docker compose down          # stop everything (data is kept)
+docker compose down -v       # stop and DELETE the database volume
+```
+
+PostgreSQL data is stored in the `postgres_data` volume, so it survives `docker compose down` and restarts.
+
+### Files
+
+| File | Purpose |
+|---|---|
+| `Dockerfile` | Builds the app image: installs `requirements.txt`, compiles translations, runs as a non-root user |
+| `docker-compose.yml` | Defines the three services, their healthchecks, and how they connect |
+| `.dockerignore` | Keeps `.env`, the local database, caches, tests, and docs out of the image |
+| `.env.example` | Template for `.env`. The real `.env` holds secrets and is ignored by git |
+| `.gitattributes` | Keeps Docker files with Linux line endings when the repository is checked out on Windows |
+
+### Design notes
+
+- **Layer caching:** `requirements.txt` is copied and installed before the source code. Changing code does not reinstall every package.
+- **Non-root user:** the app runs as `appuser`, which limits the damage if the app is compromised.
+- **Service names as hostnames:** inside Docker, the app reaches the database at `db` and Redis at `redis`, not `localhost`.
+- **Secrets stay out of git:** passwords and the secret key live only in `.env`.
+
+> **Network note:** the images are downloaded from Docker Hub. If Docker Hub is not reachable from your network, configure a registry mirror in Docker's settings.
+
+---
+
 ## API Endpoints
 
 ### General
@@ -147,6 +241,7 @@ Then open:
 | Method | Endpoint | Description |
 |---|---|---|
 | GET | `/` | Welcome message (translated) |
+| GET | `/health` | Database and cache status |
 
 ### Expenses
 
@@ -218,6 +313,8 @@ Input and output use **separate models**: the client sends `ExpenseIn` (no `id`)
 
 ## Database
 
+Locally the app uses **SQLite** (`expenses.db`). In Docker it uses **PostgreSQL**. Both are chosen by `DATABASE_URL` (see [Configuration](#configuration)), and both are created by the same Alembic migrations.
+
 The schema is documented in the `docs/` folder:
 
 - `docs/database-schema.drawio` — editable diagram (open it at [app.diagrams.net](https://app.diagrams.net))
@@ -250,6 +347,38 @@ alembic upgrade head
 ```
 
 The database file (`expenses.db`) is in `.gitignore` and is not committed. The migration files in `alembic/versions/` **are** committed, because they are the history of the schema.
+
+---
+
+## Caching (Redis)
+
+Expense reads are cached in Redis to reduce database work. The database is always the source of truth; the cache only makes reads faster.
+
+### What is cached
+
+| Request | Cache key | Cleared by |
+|---|---|---|
+| `GET /expenses` | `expenses:all` | create, update, delete |
+| `GET /expenses/{id}` | `expenses:{id}` | update or delete of that expense |
+
+Each entry expires after `CACHE_TTL_SECONDS` (default 60 seconds).
+
+### How it works (cache-aside)
+
+```
+GET  -> look in Redis -> found?   return it
+                      -> missing? read the database, save in Redis, return it
+
+POST / PUT / DELETE -> change the database -> delete the affected cache keys
+```
+
+Deleting the keys on every change means a client never sees stale data after a write.
+
+### The cache is optional
+
+- If `REDIS_URL` is empty, the cache is turned off.
+- If Redis is unreachable, every cache call logs a warning and the request is served from the database. The app keeps working.
+- `GET /health` reports the cache as `ok`, `disabled`, or `unavailable`.
 
 ---
 
@@ -519,11 +648,11 @@ Use `pytest -v` to see the name of every test.
 `tests/conftest.py` gives every test a **clean environment**:
 
 - A fresh **in-memory SQLite database** replaces the real one through FastAPI's `dependency_overrides`. Tests never read or change `expenses.db`.
-- The in-memory expense store is emptied, and the ID counter is reset to `1`.
+- The cache is **disabled** by default. The cache tests use a small `FakeRedis` class instead, so no Redis server is needed.
 
 So tests do not depend on each other and can run in any order.
 
-### What is tested (37 tests)
+### What is tested (46 tests)
 
 **Error cases** — the custom exception is raised and handled correctly:
 
@@ -547,13 +676,20 @@ So tests do not depend on each other and can run in any order.
 - `ExpenseNotFoundError` carries the right status, code, and ID
 - Every error class has a Persian translation for its message
 
+**Cache** — `tests/test_cache.py`:
+
+- The expense list and single expenses are served from the cache
+- Create, update, and delete clear the right cache keys
+- The app keeps working when Redis is down
+- `/health` reports `ok` and `unavailable` correctly
+
 **Boundaries:**
 
 - Invalid input still returns Pydantic's `422`, so the custom handler does not hide validation errors
 
 ### Checking that the tests really work
 
-A test that always passes proves nothing. To confirm these tests catch real problems, the exception handler was temporarily disabled: **14 tests failed**. With the handler restored, all 37 pass.
+A test that always passes proves nothing. To confirm these tests catch real problems, the exception handler was temporarily disabled: **14 tests failed**. The same check was done for the cache: removing the cache clearing from `POST /expenses` made the matching test fail. With the code restored, all 46 pass.
 
 ---
 
@@ -632,8 +768,9 @@ The last two are a good example of why lint warnings need a human check. In `ale
 
 This is a learning project. These points are known and are the next steps:
 
-- **Expenses are stored in memory.** The database tables for expenses exist, but the expense endpoints still use an in-memory dictionary, so expenses are lost when the server restarts. Users are stored in the database.
 - **Expense endpoints are not protected.** They do not require login yet.
-- **The secret key is in the code.** `SECRET_KEY` in `auth.py` must be moved to an environment variable before production.
+- **A development secret key exists as a fallback.** If `SECRET_KEY` is not set, a default development key is used. Production must always set it.
+- **Migrations run when the container starts.** This is simple and fine for one instance. With several instances, migrations should run once as a separate step.
+- **Expenses are not linked to users yet.** The `user_id` column exists, but expenses are created without an owner because the expense endpoints do not require login.
 - **Validation errors use a different format.** Pydantic's automatic `422` errors keep FastAPI's default shape (`{"detail": [...]}`) instead of the structured error format, and their messages are always in English. Bringing them into the same format needs a handler for `RequestValidationError`.
 - **No refresh token rotation or revocation.** A stolen refresh token stays valid until it expires.
