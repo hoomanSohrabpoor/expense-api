@@ -1,6 +1,7 @@
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from auth import (
@@ -12,6 +13,7 @@ from auth import (
     hash_password,
     verify_password,
 )
+from cache import ALL_EXPENSES_KEY, Cache, expense_key, get_cache
 from database import SessionLocal
 from exceptions import (
     AppError,
@@ -22,7 +24,7 @@ from exceptions import (
     UsernameTakenError,
 )
 from i18n import get_language, get_translator, translations
-from models import User
+from models import Category, Expense, User
 
 app = FastAPI()
 
@@ -51,13 +53,24 @@ def get_db():
         db.close()
 
 
-expenses = {}
-next_id = 1
-
-
 @app.get("/")
 def home(_=Depends(get_translator)):
     return {"message": _("Welcome to the Expense API")}
+
+
+@app.get("/health")
+def health(db: Session = Depends(get_db), cache: Cache = Depends(get_cache)):
+    """Report whether the database and the cache are reachable."""
+    try:
+        db.execute(text("SELECT 1"))
+        database = "ok"
+    except Exception:
+        database = "unavailable"
+    return {
+        "status": "ok" if database == "ok" else "degraded",
+        "database": database,
+        "cache": cache.status(),
+    }
 
 
 class ExpenseIn(BaseModel):
@@ -84,50 +97,96 @@ class UserLogin(BaseModel):
     password: str
 
 
-@app.post("/expenses", status_code=201, response_model=ExpenseOut)
-def create_expense(expense: ExpenseIn):
-    global next_id
-    new_expense = {
-        "id": next_id,
+def expense_to_dict(expense: Expense) -> dict:
+    return {
+        "id": expense.id,
         "description": expense.description,
         "amount": expense.amount,
-        "category": expense.category,
+        "category": expense.category.name,
     }
-    expenses[next_id] = new_expense
-    next_id += 1
-    return new_expense
+
+
+def get_or_create_category(db: Session, name: str) -> Category:
+    category = db.query(Category).filter(Category.name == name).first()
+    if category is None:
+        category = Category(name=name)
+        db.add(category)
+    return category
+
+
+def find_expense(db: Session, expense_id: int) -> Expense:
+    expense = db.get(Expense, expense_id)
+    if expense is None:
+        raise ExpenseNotFoundError(expense_id)
+    return expense
+
+
+@app.post("/expenses", status_code=201, response_model=ExpenseOut)
+def create_expense(
+    data: ExpenseIn, db: Session = Depends(get_db), cache: Cache = Depends(get_cache)
+):
+    expense = Expense(
+        description=data.description,
+        amount=data.amount,
+        category=get_or_create_category(db, data.category),
+    )
+    db.add(expense)
+    db.commit()
+    db.refresh(expense)
+    cache.delete(ALL_EXPENSES_KEY)
+    return expense_to_dict(expense)
 
 
 @app.get("/expenses", response_model=list[ExpenseOut])
-def get_all_expenses():
-    return list(expenses.values())
+def get_all_expenses(db: Session = Depends(get_db), cache: Cache = Depends(get_cache)):
+    cached = cache.get(ALL_EXPENSES_KEY)
+    if cached is not None:
+        return cached
+
+    result = [expense_to_dict(e) for e in db.query(Expense).order_by(Expense.id)]
+    cache.set(ALL_EXPENSES_KEY, result)
+    return result
 
 
 @app.get("/expenses/{expense_id}", response_model=ExpenseOut)
-def get_expense(expense_id: int):
-    if expense_id not in expenses:
-        raise ExpenseNotFoundError(expense_id)
-    return expenses[expense_id]
+def get_expense(expense_id: int, db: Session = Depends(get_db), cache: Cache = Depends(get_cache)):
+    cached = cache.get(expense_key(expense_id))
+    if cached is not None:
+        return cached
+
+    result = expense_to_dict(find_expense(db, expense_id))
+    cache.set(expense_key(expense_id), result)
+    return result
 
 
 @app.put("/expenses/{expense_id}", response_model=ExpenseOut)
-def update_expense(expense_id: int, expense: ExpenseIn):
-    if expense_id not in expenses:
-        raise ExpenseNotFoundError(expense_id)
-    expenses[expense_id] = {
-        "id": expense_id,
-        "description": expense.description,
-        "amount": expense.amount,
-        "category": expense.category,
-    }
-    return expenses[expense_id]
+def update_expense(
+    expense_id: int,
+    data: ExpenseIn,
+    db: Session = Depends(get_db),
+    cache: Cache = Depends(get_cache),
+):
+    expense = find_expense(db, expense_id)
+    expense.description = data.description
+    expense.amount = data.amount
+    expense.category = get_or_create_category(db, data.category)
+    db.commit()
+    db.refresh(expense)
+    cache.delete(ALL_EXPENSES_KEY, expense_key(expense_id))
+    return expense_to_dict(expense)
 
 
 @app.delete("/expenses/{expense_id}")
-def delete_expense(expense_id: int, _=Depends(get_translator)):
-    if expense_id not in expenses:
-        raise ExpenseNotFoundError(expense_id)
-    del expenses[expense_id]
+def delete_expense(
+    expense_id: int,
+    db: Session = Depends(get_db),
+    cache: Cache = Depends(get_cache),
+    _=Depends(get_translator),
+):
+    expense = find_expense(db, expense_id)
+    db.delete(expense)
+    db.commit()
+    cache.delete(ALL_EXPENSES_KEY, expense_key(expense_id))
     return {"detail": _("Expense deleted successfully")}
 
 

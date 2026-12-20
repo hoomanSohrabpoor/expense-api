@@ -10,11 +10,16 @@ from alembic import context
 sys.path.append(os.path.dirname(os.path.dirname(__file__)))
 
 import models  # noqa: E402, F401  (imported so the tables register on Base.metadata)
+from config import DATABASE_URL  # noqa: E402
 from database import Base  # noqa: E402
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config
+
+# Use the same database as the app (from the DATABASE_URL environment variable)
+# instead of the fixed value in alembic.ini. "%" is escaped for the ini parser.
+config.set_main_option("sqlalchemy.url", DATABASE_URL.replace("%", "%%"))
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.

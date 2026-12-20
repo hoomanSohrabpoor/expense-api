@@ -3,8 +3,9 @@ from datetime import datetime, timedelta, timezone
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 
+from config import SECRET_KEY
+
 # --- تنظیمات ---
-SECRET_KEY = "your-secret-key-change-this-in-production"
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 15  # عمر کوتاه
 REFRESH_TOKEN_EXPIRE_DAYS = 7  # عمر بلند
