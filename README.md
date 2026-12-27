@@ -1,38 +1,776 @@
- # Expense Management API
+# Expense Management API
 
-A CRUD API for managing expenses, built with **FastAPI**, **Pydantic**, **SQLAlchemy**, and **Alembic**.  
-Data is stored in a real **SQLite** database with proper relational structure.
+A REST API for managing expenses, built with **FastAPI** and ready to run with **Docker**.
+
+It covers the core parts of a real backend: CRUD endpoints, request/response validation with **Pydantic**, a relational database with **SQLAlchemy** and **Alembic** migrations, **JWT** authentication stored in **HttpOnly cookies**, **multi-language** responses (English and Persian), **Redis** caching, and a **Docker** setup with PostgreSQL.
+
+---
+
+## Table of Contents
+
+- [Features](#features)
+- [Tech Stack](#tech-stack)
+- [Project Structure](#project-structure)
+- [Installation](#installation)
+- [Running the App](#running-the-app)
+- [Configuration](#configuration)
+- [Running with Docker](#running-with-docker)
+- [API Endpoints](#api-endpoints)
+- [Validation](#validation)
+- [Database](#database)
+- [Caching (Redis)](#caching-redis)
+- [Authentication (JWT + HttpOnly Cookies)](#authentication-jwt--httponly-cookies)
+- [Multi-language Support (i18n)](#multi-language-support-i18n)
+- [Error Handling](#error-handling)
+- [Testing](#testing)
+- [Code Quality (Lint and Format)](#code-quality-lint-and-format)
+- [Known Limitations](#known-limitations)
+
+---
 
 ## Features
 
-- Create a new expense with an auto-generated unique ID
-- Retrieve all expenses
-- Retrieve a single expense by ID
-- Update an existing expense
-- Delete an expense
-- Returns proper HTTP status codes (including `404` when an expense is not found)
-- **Input/output validation with Pydantic models**
-  - `description`: required, 1–100 characters
-  - `amount`: must be greater than 0
-  - `category`: required, letters only (validated with regex)
-- **Relational database with SQLAlchemy ORM**
-  - `users`, `categories`, and `expenses` tables
-  - One-to-Many relationships (a user has many expenses, a category has many expenses)
-- **Database migrations managed with Alembic**
+- **CRUD for expenses** — create, list, read, update, and delete
+- **Proper HTTP status codes** — `201` on create, `404` when an expense is not found, `401` on auth failures
+- **Validation with Pydantic** — separate input (`ExpenseIn`) and output (`ExpenseOut`) models, field constraints, and regex checks
+- **Relational database** — SQLite with SQLAlchemy ORM and One-to-Many relationships
+- **Database migrations** — managed with Alembic
+- **JWT authentication** — short-lived access token and long-lived refresh token, stored in secure HttpOnly cookies
+- **Multi-language responses** — English and Persian, detected from a query parameter or the `Accept-Language` header
+- **Structured error handling** — custom exception classes and one exception handler that returns every error in the same JSON shape
+- **Automated tests** — 46 tests with pytest and TestClient, covering error paths, success paths, and caching
+- **Docker** — Dockerfile and docker-compose with PostgreSQL and Redis, configured through environment variables
+- **Redis cache** — expense reads are cached and cleared on every change; the app still works if Redis is down
+- **Lint and format** — consistent code style enforced with Ruff, with an optional pre-commit hook
 
-## Database Schema
+---
 
-The database structure is documented in the `docs/` folder:
+## Tech Stack
 
-- `docs/database-schema.drawio` (editable diagram)
-- `docs/database-schema.png` (image)
+| Area | Tool |
+|---|---|
+| Web framework | FastAPI |
+| Server | Uvicorn |
+| Validation | Pydantic |
+| ORM | SQLAlchemy |
+| Migrations | Alembic |
+| Database | SQLite (local), PostgreSQL (Docker) |
+| Cache | Redis |
+| JWT | python-jose |
+| Password hashing | passlib + bcrypt |
+| Translations | gettext + Babel |
+| Testing | pytest + TestClient |
+| Containers | Docker + Docker Compose |
+| Lint and format | Ruff |
+
+---
+
+## Project Structure
+
+```
+expense-api/
+├── alembic/                  # database migrations
+│   └── versions/             # migration files
+├── docs/                     # database schema diagram
+│   ├── database-schema.drawio
+│   └── database-schema.drawio.png
+├── locales/                  # translation files
+│   ├── en/LC_MESSAGES/       # English (messages.po / messages.mo)
+│   └── fa/LC_MESSAGES/       # Persian (messages.po / messages.mo)
+├── main.py                   # FastAPI app and all endpoints
+├── config.py                 # settings read from environment variables
+├── database.py               # database engine, session, Base
+├── models.py                 # SQLAlchemy models (tables)
+├── auth.py                   # password hashing and JWT helpers
+├── i18n.py                   # translation loading and language detection
+├── exceptions.py             # custom error classes
+├── cache.py                  # optional Redis cache
+├── tests/                    # automated tests
+│   ├── conftest.py           # test client with a clean database and a fake Redis
+│   ├── test_exceptions.py    # tests for the error classes
+│   ├── test_expenses.py      # tests for the expense endpoints
+│   ├── test_cache.py         # tests for the Redis cache
+│   └── test_auth.py          # tests for the auth endpoints
+├── Dockerfile                # how the app image is built
+├── docker-compose.yml        # api + PostgreSQL + Redis
+├── .dockerignore             # files kept out of the image
+├── .env.example             # template for the .env file
+├── .gitattributes           # keeps Docker files with Linux line endings
+├── requirements.txt          # app dependencies (pinned versions)
+├── alembic.ini               # Alembic configuration
+├── pyproject.toml            # Ruff and pytest settings
+├── .pre-commit-config.yaml   # runs Ruff automatically before each commit
+├── requirements-dev.txt      # development tools (Ruff, pre-commit, pytest, httpx)
+└── README.md
+```
+
+---
+
+## Installation
+
+**1. Clone the repository**
+
+```bash
+git clone https://github.com/hoomanSohrabpoor/expense-api.git
+cd expense-api
+```
+
+**2. Install dependencies**
+
+```bash
+pip install -r requirements.txt
+```
+
+> `bcrypt` is pinned to `4.0.1` because `passlib 1.7.4` is not compatible with `bcrypt 5.x` (it fails with `password cannot be longer than 72 bytes`).
+
+**3. Create the database**
+
+```bash
+alembic upgrade head
+```
+
+**4. Compile the translation files**
+
+```bash
+python -m babel.messages.frontend compile -d locales -D messages
+```
+
+---
+
+## Running the App
+
+```bash
+uvicorn main:app --reload
+```
+
+If `uvicorn` is not found on Windows, use:
+
+```bash
+python -m uvicorn main:app --reload
+```
+
+Then open:
+
+- Swagger UI: http://127.0.0.1:8000/docs
+- ReDoc: http://127.0.0.1:8000/redoc
+
+---
+
+## Configuration
+
+All settings are read from **environment variables** in `config.py`, so the same code runs on your computer and in Docker without changes.
+
+| Variable | Default (local) | In Docker | Purpose |
+|---|---|---|---|
+| `DATABASE_URL` | `sqlite:///./expenses.db` | PostgreSQL URL | Which database to use |
+| `REDIS_URL` | empty (cache off) | `redis://redis:6379/0` | Where Redis is; empty turns the cache off |
+| `CACHE_TTL_SECONDS` | `60` | from `.env` | How long cached responses live |
+| `SECRET_KEY` | a development key | from `.env` | Signs the JWT tokens |
+
+> The default `SECRET_KEY` is only for local development. Always set a real one in `.env`.
+
+Alembic reads the same `DATABASE_URL`, so migrations always run against the same database as the app.
+
+---
+
+## Running with Docker
+
+### Services
+
+| Service | Image | Role |
+|---|---|---|
+| `api` | built from `Dockerfile` | The FastAPI app |
+| `db` | `postgres:17-alpine` | PostgreSQL database |
+| `redis` | `redis:7-alpine` | Cache |
+
+### Start
+
+```bash
+cp .env.example .env        # then edit .env and set real values
+docker compose up --build
+```
+
+Then open http://localhost:8000/docs, or check http://localhost:8000/health:
+
+```json
+{"status": "ok", "database": "ok", "cache": "ok"}
+```
+
+### What happens on start
+
+1. `db` and `redis` start. Each has a **healthcheck**.
+2. `api` waits until both are healthy (`depends_on: condition: service_healthy`).
+3. `api` runs `alembic upgrade head`, so the PostgreSQL tables are created or updated.
+4. `api` starts Uvicorn on port 8000.
+
+### Useful commands
+
+```bash
+docker compose logs -f api   # follow the app logs
+docker compose down          # stop everything (data is kept)
+docker compose down -v       # stop and DELETE the database volume
+```
+
+PostgreSQL data is stored in the `postgres_data` volume, so it survives `docker compose down` and restarts.
+
+### Files
+
+| File | Purpose |
+|---|---|
+| `Dockerfile` | Builds the app image: installs `requirements.txt`, compiles translations, runs as a non-root user |
+| `docker-compose.yml` | Defines the three services, their healthchecks, and how they connect |
+| `.dockerignore` | Keeps `.env`, the local database, caches, tests, and docs out of the image |
+| `.env.example` | Template for `.env`. The real `.env` holds secrets and is ignored by git |
+| `.gitattributes` | Keeps Docker files with Linux line endings when the repository is checked out on Windows |
+
+### Design notes
+
+- **Layer caching:** `requirements.txt` is copied and installed before the source code. Changing code does not reinstall every package.
+- **Non-root user:** the app runs as `appuser`, which limits the damage if the app is compromised.
+- **Service names as hostnames:** inside Docker, the app reaches the database at `db` and Redis at `redis`, not `localhost`.
+- **Secrets stay out of git:** passwords and the secret key live only in `.env`.
+
+> **Network note:** the images are downloaded from Docker Hub. If Docker Hub is not reachable from your network, configure a registry mirror in Docker's settings.
+
+---
+
+## API Endpoints
+
+### General
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/` | Welcome message (translated) |
+| GET | `/health` | Database and cache status |
+
+### Expenses
+
+| Method | Endpoint | Description | Success |
+|---|---|---|---|
+| POST | `/expenses` | Create a new expense | `201` |
+| GET | `/expenses` | Get all expenses | `200` |
+| GET | `/expenses/{id}` | Get one expense by ID | `200` |
+| PUT | `/expenses/{id}` | Update an expense | `200` |
+| DELETE | `/expenses/{id}` | Delete an expense | `200` |
+
+Requesting an expense that does not exist returns `404`.
+
+### Authentication
+
+| Method | Endpoint | Description |
+|---|---|---|
+| POST | `/register` | Create a new user |
+| POST | `/login` | Check credentials and set auth cookies |
+| POST | `/refresh` | Get a new access token using the refresh token |
+| POST | `/logout` | Clear the auth cookies |
+
+**Example request body for `POST /expenses`:**
+
+```json
+{
+  "description": "lunch",
+  "amount": 25.5,
+  "category": "food"
+}
+```
+
+**Example response:**
+
+```json
+{
+  "id": 1,
+  "description": "lunch",
+  "amount": 25.5,
+  "category": "food"
+}
+```
+
+---
+
+## Validation
+
+Input is validated automatically by Pydantic. Invalid input returns `422` before it reaches the endpoint code.
+
+### Expense (`ExpenseIn`)
+
+| Field | Type | Rule |
+|---|---|---|
+| `description` | string | Required, 1–100 characters |
+| `amount` | float | Must be greater than 0 |
+| `category` | string | Letters only — regex `^[a-zA-Z]+$` |
+
+### Register (`UserRegister`)
+
+| Field | Type | Rule |
+|---|---|---|
+| `name` | string | 1–50 characters |
+| `username` | string | 3–30 characters |
+| `password` | string | At least 6 characters |
+
+Input and output use **separate models**: the client sends `ExpenseIn` (no `id`), and the API returns `ExpenseOut` (with the generated `id`). `response_model` guarantees the shape of every response.
+
+---
+
+## Database
+
+Locally the app uses **SQLite** (`expenses.db`). In Docker it uses **PostgreSQL**. Both are chosen by `DATABASE_URL` (see [Configuration](#configuration)), and both are created by the same Alembic migrations.
+
+The schema is documented in the `docs/` folder:
+
+- `docs/database-schema.drawio` — editable diagram (open it at [app.diagrams.net](https://app.diagrams.net))
+- `docs/database-schema.drawio.png` — image
+
+![Database schema](docs/database-schema.drawio.png)
 
 ### Tables
 
-| Table        | Columns                                              |
-|--------------|------------------------------------------------------|
-| `users`      | id (PK), name                                        |
-| `categories` | id (PK), name                                        |
-| `expenses`   | id (PK), description, amount, user_id (FK), category_id (FK) |
+| Table | Columns |
+|---|---|
+| `users` | id (PK), name, username (unique), hashed_password |
+| `categories` | id (PK), name |
+| `expenses` | id (PK), description, amount, user_id (FK → users), category_id (FK → categories) |
 
-## Project Structure
+### Relationships
+
+- One **user** has many **expenses**
+- One **category** has many **expenses**
+
+Both are One-to-Many, defined with `ForeignKey` on the `expenses` table and `relationship(..., back_populates=...)` on both sides.
+
+### Migrations
+
+Whenever `models.py` changes, create and apply a migration:
+
+```bash
+alembic revision --autogenerate -m "describe the change"
+alembic upgrade head
+```
+
+The database file (`expenses.db`) is in `.gitignore` and is not committed. The migration files in `alembic/versions/` **are** committed, because they are the history of the schema.
+
+---
+
+## Caching (Redis)
+
+Expense reads are cached in Redis to reduce database work. The database is always the source of truth; the cache only makes reads faster.
+
+### What is cached
+
+| Request | Cache key | Cleared by |
+|---|---|---|
+| `GET /expenses` | `expenses:all` | create, update, delete |
+| `GET /expenses/{id}` | `expenses:{id}` | update or delete of that expense |
+
+Each entry expires after `CACHE_TTL_SECONDS` (default 60 seconds).
+
+### How it works (cache-aside)
+
+```
+GET  -> look in Redis -> found?   return it
+                      -> missing? read the database, save in Redis, return it
+
+POST / PUT / DELETE -> change the database -> delete the affected cache keys
+```
+
+Deleting the keys on every change means a client never sees stale data after a write.
+
+### The cache is optional
+
+- If `REDIS_URL` is empty, the cache is turned off.
+- If Redis is unreachable, every cache call logs a warning and the request is served from the database. The app keeps working.
+- `GET /health` reports the cache as `ok`, `disabled`, or `unavailable`.
+
+---
+
+## Authentication (JWT + HttpOnly Cookies)
+
+### Token strategy
+
+| Token | Lifetime | Purpose |
+|---|---|---|
+| Access token | 15 minutes | Used for normal API access |
+| Refresh token | 7 days | Used only to get a new access token |
+
+A short-lived access token limits the damage if it leaks. The refresh token renews the session without asking the user to log in again.
+
+### Flow
+
+```
+POST /login     → checks password, sets access + refresh cookies
+   ...access token expires after 15 minutes...
+POST /refresh   → reads the refresh cookie, sets a new access cookie
+POST /logout    → deletes both cookies
+```
+
+### Why cookies instead of the Authorization header?
+
+- **XSS protection:** `HttpOnly` cookies cannot be read by JavaScript. A token in `localStorage` sent through the `Authorization` header can be stolen by any injected script.
+- **Automatic handling:** the browser sends the cookie itself, so the token never passes through client-side JavaScript.
+- **CSRF risk:** because cookies are sent automatically, cross-site request forgery is possible. This is reduced with `SameSite=lax`, and the refresh cookie is limited to the `/refresh` path.
+
+### Cookie security settings
+
+| Setting | Purpose |
+|---|---|
+| `httponly=True` | JavaScript cannot read the cookie (XSS protection) |
+| `secure=True` | Cookie is sent only over HTTPS |
+| `samesite="lax"` | Not sent on cross-site requests (CSRF protection) |
+| `max_age` | Same as the token lifetime |
+| `path="/refresh"` | Refresh token is sent only to the refresh endpoint |
+
+> Because `secure=True` is set, browsers may not store the cookies when running locally over plain `http://`. This is expected; it works over HTTPS in production.
+
+### Security notes
+
+- Passwords are hashed with **bcrypt** and are never stored or returned in plain text.
+- Each token has a `type` claim (`access` or `refresh`), so an access token cannot be used to refresh a session.
+- Tokens are signed with `HS256`. Any change to a token makes its signature invalid.
+- The login error is the same for a wrong username and a wrong password, so an attacker cannot find out which usernames exist.
+
+### Auth errors
+
+All auth errors use the structured format described in [Error Handling](#error-handling).
+
+| Situation | Status | Code |
+|---|---|---|
+| Username already exists | `400` | `username_taken` |
+| Wrong username or password | `401` | `invalid_credentials` |
+| Refresh cookie missing | `401` | `refresh_token_missing` |
+| Token expired, changed, or wrong type | `401` | `invalid_refresh_token` |
+
+---
+
+## Multi-language Support (i18n)
+
+API messages are returned in the user's language. Supported languages: **English (`en`)** and **Persian (`fa`)**.
+
+### How the language is chosen
+
+In this order:
+
+1. The `?lang=` query parameter — the user's explicit choice
+2. The `Accept-Language` header — the browser's preference
+3. The default language — `en`
+
+```bash
+curl "http://127.0.0.1:8000/?lang=fa"
+curl -H "Accept-Language: fa-IR,fa;q=0.9" http://127.0.0.1:8000/
+```
+
+```json
+{"message": "به API مدیریت هزینه خوش آمدید"}
+```
+
+If the header lists an unsupported language first (for example `de,fa;q=0.5`), it is skipped and the next supported one is used.
+
+### How it works
+
+- Texts are stored in gettext **`.po`** files (human-readable) and compiled to **`.mo`** files (read by Python).
+- `i18n.py` loads all translations **once** at startup.
+- `get_language` is a FastAPI dependency that detects the language for each request.
+- `get_translator` depends on `get_language` and returns the translation function `_`.
+- Endpoints receive it through dependency injection and wrap their messages:
+
+```python
+@app.get("/expenses/{expense_id}")
+def get_expense(expense_id: int, _=Depends(get_translator)):
+    if expense_id not in expenses:
+        raise HTTPException(status_code=404, detail=_("Expense not found"))
+    return expenses[expense_id]
+```
+
+### Adding a new language (example: German `de`)
+
+1. Create the folder `locales/de/LC_MESSAGES/`.
+2. Copy `locales/en/LC_MESSAGES/messages.po` into it.
+3. Change the header line to `"Language: de\n"` and translate every `msgstr`. **Do not change any `msgid`.**
+4. Compile:
+   ```bash
+   python -m babel.messages.frontend compile -d locales -D messages
+   ```
+5. Add the language to `i18n.py`:
+   ```python
+   SUPPORTED_LANGUAGES = ["en", "fa", "de"]
+   ```
+6. Restart the server.
+
+### Adding a new message
+
+1. Wrap the text in the code: `_("Your new message")`.
+2. Add the same `msgid` with its `msgstr` to **every** `.po` file.
+3. Compile again with the command above.
+
+### Challenges and important notes
+
+- **Compile after every change.** Python reads the `.mo` file, not the `.po` file. Editing a `.po` file has no effect until it is compiled.
+- **`msgid` must match exactly.** A single different character means the translation is not found and the English text is returned.
+- **Safe fallback.** With `fallback=True`, a missing translation returns the original English text instead of crashing.
+- **UTF-8 is required.** Every `.po` file needs `charset=UTF-8` in its header for Persian characters.
+- **Right-to-left text.** Persian is written right to left. Mixed with English words (like `API`), it can look out of order in a raw JSON view. The data is correct; displaying RTL text is the client's job.
+- **Load once, not per request.** Reading translation files on every request would be slow.
+- **Only user-facing text is translated.** Field names, error codes, and logs stay in English so clients and developers can depend on them.
+
+---
+
+## Error Handling
+
+Errors are handled in one place instead of being built by hand inside every endpoint.
+
+### Error response format
+
+Every error the API raises returns the same JSON shape:
+
+```json
+{
+  "status": 404,
+  "code": "expense_not_found",
+  "message": "Expense not found",
+  "details": {"expense_id": 99}
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `status` | The HTTP status code, repeated in the body for convenience |
+| `code` | A stable, machine-readable error name. It is **never translated**, so client apps can safely check it |
+| `message` | A human-readable message, **translated** into the user's language |
+| `details` | Extra information about the error (for example, which ID was not found) |
+
+The same request with `?lang=fa`:
+
+```json
+{
+  "status": 404,
+  "code": "expense_not_found",
+  "message": "هزینه پیدا نشد",
+  "details": {"expense_id": 99}
+}
+```
+
+### How it works
+
+**1. Custom error classes** (`exceptions.py`)
+
+All errors inherit from one base class, `AppError`. Each subclass only declares its status, code, and message:
+
+```python
+class ExpenseNotFoundError(AppError):
+    status_code = 404
+    code = "expense_not_found"
+    message = "Expense not found"
+
+    def __init__(self, expense_id: int):
+        super().__init__(expense_id=expense_id)
+        self.expense_id = expense_id
+```
+
+**2. Endpoints just raise the error**
+
+```python
+@app.get("/expenses/{expense_id}")
+def get_expense(expense_id: int):
+    if expense_id not in expenses:
+        raise ExpenseNotFoundError(expense_id)
+    return expenses[expense_id]
+```
+
+The endpoint does not build the response or translate the message. It only says *what* went wrong.
+
+**3. One exception handler** (`main.py`)
+
+```python
+@app.exception_handler(AppError)
+async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
+    language = get_language(request, request.query_params.get("lang"))
+    _ = translations[language].gettext
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "status": exc.status_code,
+            "code": exc.code,
+            "message": _(exc.message),
+            "details": exc.details,
+        },
+    )
+```
+
+FastAPI calls this handler whenever any `AppError` subclass is raised. It decides the response format and translates the message.
+
+### All errors
+
+| Class | Status | Code | Used by |
+|---|---|---|---|
+| `ExpenseNotFoundError` | `404` | `expense_not_found` | `GET`, `PUT`, `DELETE /expenses/{id}` |
+| `UsernameTakenError` | `400` | `username_taken` | `POST /register` |
+| `InvalidCredentialsError` | `401` | `invalid_credentials` | `POST /login` |
+| `RefreshTokenMissingError` | `401` | `refresh_token_missing` | `POST /refresh` |
+| `InvalidRefreshTokenError` | `401` | `invalid_refresh_token` | `POST /refresh` |
+
+### Why this design
+
+- **One response format.** Clients handle every error the same way.
+- **One place to change.** To change the error format, edit only the handler, not every endpoint.
+- **Clean endpoints.** Endpoints describe the problem; they do not format responses.
+- **Separate code and message.** Apps check `code` (stable), and show `message` (translated) to the user.
+- **Adding an error is easy.** Create a new `AppError` subclass, add its `message` to the `.po` files, and raise it. The handler already supports it.
+
+### Adding a new error
+
+1. Add a subclass to `exceptions.py`:
+   ```python
+   class CategoryNotFoundError(AppError):
+       status_code = 404
+       code = "category_not_found"
+       message = "Category not found"
+   ```
+2. Add `"Category not found"` and its translation to every `.po` file, then compile them.
+3. Raise it in the endpoint: `raise CategoryNotFoundError(category_id=category_id)`.
+
+A test (`test_every_error_message_has_a_persian_translation`) fails automatically if step 2 is forgotten.
+
+---
+
+## Testing
+
+Tests use **pytest** and FastAPI's **TestClient**, which sends requests to the app without running a real server.
+
+### Setup and run
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+Use `pytest -v` to see the name of every test.
+
+### Test isolation
+
+`tests/conftest.py` gives every test a **clean environment**:
+
+- A fresh **in-memory SQLite database** replaces the real one through FastAPI's `dependency_overrides`. Tests never read or change `expenses.db`.
+- The cache is **disabled** by default. The cache tests use a small `FakeRedis` class instead, so no Redis server is needed.
+
+So tests do not depend on each other and can run in any order.
+
+### What is tested (46 tests)
+
+**Error cases** — the custom exception is raised and handled correctly:
+
+- Requesting a missing expense returns `404` with the full structured error
+- Deleting a missing expense returns `404` with an error message
+- Updating a missing expense returns `404`
+- An expense is not found after it is deleted
+- The error message is translated with `?lang=fa` and with the `Accept-Language` header
+- The error `code` is the same in every language
+- Duplicate username returns `400`; wrong login returns `401`
+- The login error is identical for a wrong password and an unknown user
+- Refresh with no cookie, an invalid token, or an **access** token returns `401`
+
+**Success cases** — the exception is **not** triggered on valid requests:
+
+- Home, create, get, list, update, and delete expenses
+- Register, login (both HttpOnly cookies are set), refresh, and logout
+
+**Error classes** — unit tests for `exceptions.py`:
+
+- `ExpenseNotFoundError` carries the right status, code, and ID
+- Every error class has a Persian translation for its message
+
+**Cache** — `tests/test_cache.py`:
+
+- The expense list and single expenses are served from the cache
+- Create, update, and delete clear the right cache keys
+- The app keeps working when Redis is down
+- `/health` reports `ok` and `unavailable` correctly
+
+**Boundaries:**
+
+- Invalid input still returns Pydantic's `422`, so the custom handler does not hide validation errors
+
+### Checking that the tests really work
+
+A test that always passes proves nothing. To confirm these tests catch real problems, the exception handler was temporarily disabled: **14 tests failed**. The same check was done for the cache: removing the cache clearing from `POST /expenses` made the matching test fail. With the code restored, all 46 pass.
+
+---
+
+## Code Quality (Lint and Format)
+
+The project uses **[Ruff](https://docs.astral.sh/ruff/)** for both jobs:
+
+| Job | What it does | Command |
+|---|---|---|
+| **Lint** | Finds problems: unused imports, undefined names, likely bugs, wrong import order | `ruff check .` |
+| **Format** | Makes the code look the same everywhere: spacing, line length, quotes | `ruff format .` |
+
+Ruff replaces three older tools (flake8 for linting, black for formatting, isort for import order) with one fast tool.
+
+### Setup
+
+```bash
+pip install -r requirements-dev.txt
+```
+
+### Daily use
+
+```bash
+ruff check .          # show problems
+ruff check . --fix    # fix the problems that can be fixed automatically
+ruff format .         # reformat all files
+ruff format . --check # only report files that need formatting (good for CI)
+```
+
+If `ruff` is not found on Windows, use `python -m ruff` instead.
+
+### Configuration
+
+All settings are in `pyproject.toml`:
+
+- **Line length:** 100 characters
+- **Rules enabled:**
+
+| Code | Rule set | Catches |
+|---|---|---|
+| `E`, `W` | pycodestyle | Style errors and warnings |
+| `F` | pyflakes | Unused imports, undefined variables |
+| `I` | isort | Import order |
+| `B` | flake8-bugbear | Common bug patterns |
+| `UP` | pyupgrade | Old syntax that has a modern replacement |
+| `SIM` | flake8-simplify | Code that can be written more simply |
+
+- **FastAPI exception:** bugbear normally warns about function calls in default arguments (`B008`). FastAPI uses `Depends()` and `Query()` this way on purpose, so they are marked as safe.
+- **Excluded:** `alembic/versions/` — migration files are auto-generated by Alembic and are not edited by hand.
+
+### Automatic check before each commit (optional)
+
+`.pre-commit-config.yaml` runs Ruff on every commit, so badly formatted code never reaches the repository:
+
+```bash
+pre-commit install
+```
+
+After this, every `git commit` runs `ruff check --fix` and `ruff format` first. If they change anything, the commit stops so you can review the changes and commit again.
+
+### Problems found and fixed when Ruff was added
+
+| Problem | Count | Fix |
+|---|---|---|
+| Unsorted imports | 6 | Fixed automatically (`alembic/env.py` was also reordered by hand) |
+| Missing newline at end of file | 5 | Fixed automatically |
+| Line longer than 100 characters | 1 | Wrapped by the formatter |
+| Imports not at the top of `alembic/env.py` | 4 | Kept on purpose, marked with `# noqa: E402` |
+| "Unused" `import models` in `alembic/env.py` | 1 | Kept on purpose, marked with `# noqa: F401` |
+
+The last two are a good example of why lint warnings need a human check. In `alembic/env.py`, the project folder must be added to `sys.path` **before** importing `database` and `models`, so those imports cannot be at the top. And `import models` looks unused, but importing it is what registers the tables on `Base.metadata`; without it, Alembic would see no tables. Running `--fix` blindly would have deleted that line.
+
+---
+
+## Known Limitations
+
+This is a learning project. These points are known and are the next steps:
+
+- **Expense endpoints are not protected.** They do not require login yet.
+- **A development secret key exists as a fallback.** If `SECRET_KEY` is not set, a default development key is used. Production must always set it.
+- **Migrations run when the container starts.** This is simple and fine for one instance. With several instances, migrations should run once as a separate step.
+- **Expenses are not linked to users yet.** The `user_id` column exists, but expenses are created without an owner because the expense endpoints do not require login.
+- **Validation errors use a different format.** Pydantic's automatic `422` errors keep FastAPI's default shape (`{"detail": [...]}`) instead of the structured error format, and their messages are always in English. Bringing them into the same format needs a handler for `RequestValidationError`.
+- **No refresh token rotation or revocation.** A stolen refresh token stays valid until it expires.

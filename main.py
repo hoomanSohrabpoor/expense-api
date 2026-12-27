@@ -1,10 +1,77 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from auth import (
+    ACCESS_TOKEN_EXPIRE_MINUTES,
+    REFRESH_TOKEN_EXPIRE_DAYS,
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    hash_password,
+    verify_password,
+)
+from cache import ALL_EXPENSES_KEY, Cache, expense_key, get_cache
+from database import SessionLocal
+from exceptions import (
+    AppError,
+    ExpenseNotFoundError,
+    InvalidCredentialsError,
+    InvalidRefreshTokenError,
+    RefreshTokenMissingError,
+    UsernameTakenError,
+)
+from i18n import get_language, get_translator, translations
+from models import Category, Expense, User
 
 app = FastAPI()
 
-expenses = {}
-next_id = 1
+
+@app.exception_handler(AppError)
+async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
+    """Turn any AppError into one consistent, translated JSON response."""
+    language = get_language(request, request.query_params.get("lang"))
+    _ = translations[language].gettext
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "status": exc.status_code,
+            "code": exc.code,
+            "message": _(exc.message),
+            "details": exc.details,
+        },
+    )
+
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+@app.get("/")
+def home(_=Depends(get_translator)):
+    return {"message": _("Welcome to the Expense API")}
+
+
+@app.get("/health")
+def health(db: Session = Depends(get_db), cache: Cache = Depends(get_cache)):
+    """Report whether the database and the cache are reachable."""
+    try:
+        db.execute(text("SELECT 1"))
+        database = "ok"
+    except Exception:
+        database = "unavailable"
+    return {
+        "status": "ok" if database == "ok" else "degraded",
+        "database": database,
+        "cache": cache.status(),
+    }
+
 
 class ExpenseIn(BaseModel):
     description: str = Field(min_length=1, max_length=100)
@@ -19,48 +86,186 @@ class ExpenseOut(BaseModel):
     category: str
 
 
-@app.post("/expenses", status_code=201, response_model=ExpenseOut)
-def create_expense(expense: ExpenseIn):
-    global next_id
-    new_expense = {
-        "id": next_id,
+class UserRegister(BaseModel):
+    name: str = Field(min_length=1, max_length=50)
+    username: str = Field(min_length=3, max_length=30)
+    password: str = Field(min_length=6)
+
+
+class UserLogin(BaseModel):
+    username: str
+    password: str
+
+
+def expense_to_dict(expense: Expense) -> dict:
+    return {
+        "id": expense.id,
         "description": expense.description,
         "amount": expense.amount,
-        "category": expense.category
+        "category": expense.category.name,
     }
-    expenses[next_id] = new_expense
-    next_id += 1
-    return new_expense
+
+
+def get_or_create_category(db: Session, name: str) -> Category:
+    category = db.query(Category).filter(Category.name == name).first()
+    if category is None:
+        category = Category(name=name)
+        db.add(category)
+    return category
+
+
+def find_expense(db: Session, expense_id: int) -> Expense:
+    expense = db.get(Expense, expense_id)
+    if expense is None:
+        raise ExpenseNotFoundError(expense_id)
+    return expense
+
+
+@app.post("/expenses", status_code=201, response_model=ExpenseOut)
+def create_expense(
+    data: ExpenseIn, db: Session = Depends(get_db), cache: Cache = Depends(get_cache)
+):
+    expense = Expense(
+        description=data.description,
+        amount=data.amount,
+        category=get_or_create_category(db, data.category),
+    )
+    db.add(expense)
+    db.commit()
+    db.refresh(expense)
+    cache.delete(ALL_EXPENSES_KEY)
+    return expense_to_dict(expense)
 
 
 @app.get("/expenses", response_model=list[ExpenseOut])
-def get_all_expenses():
-    return list(expenses.values())
+def get_all_expenses(db: Session = Depends(get_db), cache: Cache = Depends(get_cache)):
+    cached = cache.get(ALL_EXPENSES_KEY)
+    if cached is not None:
+        return cached
+
+    result = [expense_to_dict(e) for e in db.query(Expense).order_by(Expense.id)]
+    cache.set(ALL_EXPENSES_KEY, result)
+    return result
 
 
 @app.get("/expenses/{expense_id}", response_model=ExpenseOut)
-def get_expense(expense_id: int):
-    if expense_id not in expenses:
-        raise HTTPException(status_code=404, detail="Expense not found")
-    return expenses[expense_id]
+def get_expense(expense_id: int, db: Session = Depends(get_db), cache: Cache = Depends(get_cache)):
+    cached = cache.get(expense_key(expense_id))
+    if cached is not None:
+        return cached
+
+    result = expense_to_dict(find_expense(db, expense_id))
+    cache.set(expense_key(expense_id), result)
+    return result
 
 
 @app.put("/expenses/{expense_id}", response_model=ExpenseOut)
-def update_expense(expense_id: int, expense: ExpenseIn):
-    if expense_id not in expenses:
-        raise HTTPException(status_code=404, detail="Expense not found")
-    expenses[expense_id] = {
-        "id": expense_id,
-        "description": expense.description,
-        "amount": expense.amount,
-        "category": expense.category
-    }
-    return expenses[expense_id]
+def update_expense(
+    expense_id: int,
+    data: ExpenseIn,
+    db: Session = Depends(get_db),
+    cache: Cache = Depends(get_cache),
+):
+    expense = find_expense(db, expense_id)
+    expense.description = data.description
+    expense.amount = data.amount
+    expense.category = get_or_create_category(db, data.category)
+    db.commit()
+    db.refresh(expense)
+    cache.delete(ALL_EXPENSES_KEY, expense_key(expense_id))
+    return expense_to_dict(expense)
 
 
 @app.delete("/expenses/{expense_id}")
-def delete_expense(expense_id: int):
-    if expense_id not in expenses:
-        raise HTTPException(status_code=404, detail="Expense not found")
-    del expenses[expense_id]
-    return {"detail": "Expense deleted successfully"}
+def delete_expense(
+    expense_id: int,
+    db: Session = Depends(get_db),
+    cache: Cache = Depends(get_cache),
+    _=Depends(get_translator),
+):
+    expense = find_expense(db, expense_id)
+    db.delete(expense)
+    db.commit()
+    cache.delete(ALL_EXPENSES_KEY, expense_key(expense_id))
+    return {"detail": _("Expense deleted successfully")}
+
+
+@app.post("/register", status_code=201)
+def register(data: UserRegister, db: Session = Depends(get_db)):
+    existing = db.query(User).filter(User.username == data.username).first()
+    if existing:
+        raise UsernameTakenError(username=data.username)
+
+    user = User(
+        name=data.name,
+        username=data.username,
+        hashed_password=hash_password(data.password),
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return {"id": user.id, "username": user.username}
+
+
+@app.post("/login")
+def login(
+    data: UserLogin, response: Response, db: Session = Depends(get_db), _=Depends(get_translator)
+):
+    user = db.query(User).filter(User.username == data.username).first()
+
+    if not user or not verify_password(data.password, user.hashed_password):
+        raise InvalidCredentialsError()
+
+    access_token = create_access_token(user.username)
+    refresh_token = create_refresh_token(user.username)
+
+    response.set_cookie(
+        key="access_token",
+        value=access_token,
+        httponly=True,
+        secure=True,
+        samesite="lax",
+        max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+    )
+    response.set_cookie(
+        key="refresh_token",
+        value=refresh_token,
+        httponly=True,
+        secure=True,
+        samesite="lax",
+        max_age=REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
+        path="/refresh",
+    )
+
+    return {"detail": _("Login successful")}
+
+
+@app.post("/refresh")
+def refresh(request: Request, response: Response, _=Depends(get_translator)):
+    token = request.cookies.get("refresh_token")
+    if not token:
+        raise RefreshTokenMissingError()
+
+    payload = decode_token(token)
+    if not payload or payload.get("type") != "refresh":
+        raise InvalidRefreshTokenError()
+
+    new_access_token = create_access_token(payload["sub"])
+
+    response.set_cookie(
+        key="access_token",
+        value=new_access_token,
+        httponly=True,
+        secure=True,
+        samesite="lax",
+        max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+    )
+
+    return {"detail": _("Access token refreshed")}
+
+
+@app.post("/logout")
+def logout(response: Response, _=Depends(get_translator)):
+    response.delete_cookie("access_token")
+    response.delete_cookie("refresh_token", path="/refresh")
+    return {"detail": _("Logout successful")}

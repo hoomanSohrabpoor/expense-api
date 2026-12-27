@@ -1,5 +1,6 @@
-from sqlalchemy import Column, Integer, String, Float, ForeignKey
+from sqlalchemy import Column, Float, ForeignKey, Integer, String
 from sqlalchemy.orm import relationship
+
 from database import Base
 
 
@@ -8,6 +9,8 @@ class User(Base):
 
     id = Column(Integer, primary_key=True)
     name = Column(String)
+    username = Column(String, unique=True, index=True)
+    hashed_password = Column(String)
 
     expenses = relationship("Expense", back_populates="user")
 

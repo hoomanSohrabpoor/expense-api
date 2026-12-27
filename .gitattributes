@@ -1,0 +1,6 @@
+# Files read inside Linux containers must keep Unix line endings (LF),
+# even when the repository is checked out on Windows.
+Dockerfile text eol=lf
+*.yml text eol=lf
+.env* text eol=lf
+.dockerignore text eol=lf
