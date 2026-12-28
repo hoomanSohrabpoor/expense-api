@@ -111,6 +111,9 @@ jobs:
               echo "| $tag | $((size / 1024 / 1024)) MB |"
             done
           } | tee -a "$GITHUB_STEP_SUMMARY"
+          single=$(( $(docker image inspect expense-api:single-stage --format '{{.Size}}') / 1024 / 1024 ))
+          multi=$(( $(docker image inspect expense-api:multi-stage --format '{{.Size}}') / 1024 / 1024 ))
+          echo "::notice title=Docker image size::single-stage ${single} MB, multi-stage ${multi} MB"
 
       - name: Stop the stack
         if: always()
