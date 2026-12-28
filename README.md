@@ -46,7 +46,7 @@ Version history: [`CHANGELOG.md`](CHANGELOG.md).
 - **JWT authentication** — short-lived access token and long-lived refresh token, stored in secure HttpOnly cookies
 - **Multi-language responses** — English and Persian, detected from a query parameter or the `Accept-Language` header
 - **Structured error handling** — custom exception classes and one exception handler that returns every error in the same JSON shape
-- **Automated tests** — 62 tests with pytest and TestClient, covering error paths, success paths, and caching
+- **Automated tests** — 63 tests with pytest and TestClient, covering error paths, success paths, and caching
 - **Docker** — Dockerfile and docker-compose with PostgreSQL and Redis, configured through environment variables
 - **Redis cache** — expense reads are cached and cleared on every change; the app still works if Redis is down
 - **CI/CD** — GitHub Actions runs lint, tests and a full Docker stack test on every push, and deploys master to Render
@@ -67,7 +67,7 @@ Version history: [`CHANGELOG.md`](CHANGELOG.md).
 | Migrations | Alembic |
 | Database | SQLite (local), PostgreSQL (Docker) |
 | Cache | Redis |
-| JWT | python-jose |
+| JWT | PyJWT |
 | Password hashing | passlib + bcrypt |
 | Translations | gettext + Babel |
 | Testing | pytest + TestClient |
@@ -823,7 +823,7 @@ Use `pytest -v` to see the name of every test.
 
 So tests do not depend on each other and can run in any order.
 
-### What is tested (62 tests)
+### What is tested (63 tests)
 
 **Error cases** — the custom exception is raised and handled correctly:
 
@@ -835,7 +835,7 @@ So tests do not depend on each other and can run in any order.
 - The error `code` is the same in every language
 - Duplicate username returns `400`; wrong login returns `401`
 - The login error is identical for a wrong password and an unknown user
-- Refresh with no cookie, an invalid token, or an **access** token returns `401`
+- Refresh with no cookie, an invalid token, an **access** token, or a token signed with another algorithm returns `401`
 
 **Success cases** — the exception is **not** triggered on valid requests:
 

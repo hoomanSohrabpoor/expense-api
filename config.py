@@ -6,7 +6,7 @@ In Docker and in production, environment variables provide the real values.
 
 import os
 
-DEFAULT_SECRET_KEY = "dev-secret-key-change-me"
+DEFAULT_SECRET_KEY = "dev-secret-key-change-me-in-production"
 
 # "development" or "production". Production turns on stricter checks and HSTS.
 ENVIRONMENT = os.getenv("ENVIRONMENT", "development").lower()

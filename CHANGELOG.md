@@ -3,6 +3,20 @@
 All notable changes to this project are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Security
+
+- Replaced `python-jose` with `PyJWT`. `python-jose` has a critical advisory (GHSA-3qf3-8w2g-rqmx) with no patched version. The app was not affected, because it signs tokens with a secret key (HS256) and only accepts that algorithm, but the dependency is now gone.
+- The default development `SECRET_KEY` is now at least 32 bytes, the minimum recommended for HS256.
+
+### Added
+
+- MIT license.
+- A test that a token signed with a different algorithm is rejected.
+
+---
+
 ## [1.0.0] - 2026-12-28
 
 First complete release: the API with database, authentication, translations, caching, tests, Docker, production setup and a CI/CD pipeline.

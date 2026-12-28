@@ -1,4 +1,10 @@
+from datetime import datetime, timedelta, timezone
+
+import jwt
+import pytest
+
 from auth import create_access_token, create_refresh_token
+from config import SECRET_KEY
 
 USER = {"name": "Ali", "username": "ali", "password": "secret123"}
 
@@ -62,6 +68,19 @@ def test_refresh_rejects_an_access_token(client):
     access_token = create_access_token("ali")
 
     response = client.post("/refresh", headers={"Cookie": f"refresh_token={access_token}"})
+
+    assert response.status_code == 401
+    assert response.json()["code"] == "invalid_refresh_token"
+
+
+# The forged HS512 token uses the app's key, which is shorter than HS512 recommends.
+@pytest.mark.filterwarnings("ignore::jwt.warnings.InsecureKeyLengthWarning")
+def test_refresh_rejects_a_token_signed_with_another_algorithm(client):
+    expire = datetime.now(timezone.utc) + timedelta(minutes=5)
+    payload = {"sub": "ali", "exp": expire, "type": "refresh"}
+    token = jwt.encode(payload, SECRET_KEY, algorithm="HS512")
+
+    response = client.post("/refresh", headers={"Cookie": f"refresh_token={token}"})
 
     assert response.status_code == 401
     assert response.json()["code"] == "invalid_refresh_token"
