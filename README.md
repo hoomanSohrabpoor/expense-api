@@ -8,6 +8,8 @@ It covers the core parts of a real backend: CRUD endpoints, request/response val
 
 ---
 
+Version history and the branch of each course exercise: [`CHANGELOG.md`](CHANGELOG.md).
+
 ## Table of Contents
 
 - [Features](#features)
@@ -130,6 +132,7 @@ expense-api/
 ├── pyproject.toml            # Ruff and pytest settings
 ├── .pre-commit-config.yaml   # runs Ruff automatically before each commit
 ├── requirements-dev.txt      # development tools (Ruff, pre-commit, pytest, httpx, Locust)
+├── CHANGELOG.md              # version history and the branch of each exercise
 └── README.md
 ```
 
