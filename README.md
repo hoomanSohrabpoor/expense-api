@@ -1014,3 +1014,9 @@ Known limitations and planned next steps:
 - **Expenses are not linked to users yet.** The `user_id` column exists, but expenses are created without an owner because the expense endpoints do not require login.
 - **Validation errors use a different format.** Pydantic's automatic `422` errors keep FastAPI's default shape (`{"detail": [...]}`) instead of the structured error format, and their messages are always in English. Bringing them into the same format needs a handler for `RequestValidationError`.
 - **No refresh token rotation or revocation.** A stolen refresh token stays valid until it expires.
+
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
