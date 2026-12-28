@@ -10,6 +10,9 @@ services:
     region: frankfurt
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health
+    # Deploys are started by the GitHub Actions pipeline (deploy hook) only after
+    # lint, tests and the Docker smoke test pass, so Render does not deploy on its own.
+    autoDeploy: false
     envVars:
       - key: ENVIRONMENT
         value: production
