@@ -1,5 +1,7 @@
 # Expense Management API
 
+[![CI/CD](https://github.com/hoomanSohrabpoor/expense-api/actions/workflows/ci-cd.yml/badge.svg)](https://github.com/hoomanSohrabpoor/expense-api/actions/workflows/ci-cd.yml)
+
 A REST API for managing expenses, built with **FastAPI** and ready to run with **Docker**.
 
 It covers the core parts of a real backend: CRUD endpoints, request/response validation with **Pydantic**, a relational database with **SQLAlchemy** and **Alembic** migrations, **JWT** authentication stored in **HttpOnly cookies**, **multi-language** responses (English and Persian), **Redis** caching, and a **Docker** setup with PostgreSQL.
@@ -16,6 +18,7 @@ It covers the core parts of a real backend: CRUD endpoints, request/response val
 - [Configuration](#configuration)
 - [Running with Docker](#running-with-docker)
 - [Production Deployment (Render)](#production-deployment-render)
+- [CI/CD Pipeline](#cicd-pipeline)
 - [API Endpoints](#api-endpoints)
 - [Validation](#validation)
 - [Database](#database)
@@ -43,6 +46,7 @@ It covers the core parts of a real backend: CRUD endpoints, request/response val
 - **Automated tests** — 62 tests with pytest and TestClient, covering error paths, success paths, and caching
 - **Docker** — Dockerfile and docker-compose with PostgreSQL and Redis, configured through environment variables
 - **Redis cache** — expense reads are cached and cleared on every change; the app still works if Redis is down
+- **CI/CD** — GitHub Actions runs lint, tests and a full Docker stack test on every push, and deploys master to Render
 - **Production ready** — entrypoint script, security headers, HSTS, Sentry monitoring, and a Render Blueprint
 - **Load testing** — Locust scenarios for normal and stress load, with recorded results
 - **Lint and format** — consistent code style enforced with Ruff, with an optional pre-commit hook
@@ -68,6 +72,7 @@ It covers the core parts of a real backend: CRUD endpoints, request/response val
 | Containers | Docker + Docker Compose |
 | Monitoring | Sentry |
 | Hosting | Render (+ Neon PostgreSQL) |
+| CI/CD | GitHub Actions |
 | Lint and format | Ruff |
 
 ---
@@ -78,9 +83,13 @@ It covers the core parts of a real backend: CRUD endpoints, request/response val
 expense-api/
 ├── alembic/                  # database migrations
 │   └── versions/             # migration files
-├── docs/                     # database schema diagram
+├── .github/workflows/
+│   └── ci-cd.yml             # CI/CD pipeline
+├── docs/                     # documentation
 │   ├── database-schema.drawio
-│   └── database-schema.drawio.png
+│   ├── database-schema.drawio.png
+│   ├── dockerfile-multi-stage.md        # single-stage vs multi-stage research
+│   └── examples/Dockerfile.single-stage # previous Dockerfile, kept for comparison
 ├── locales/                  # translation files
 │   ├── en/LC_MESSAGES/       # English (messages.po / messages.mo)
 │   └── fa/LC_MESSAGES/       # Persian (messages.po / messages.mo)
@@ -104,7 +113,7 @@ expense-api/
 │   ├── test_cache.py         # tests for the Redis cache
 │   ├── test_production.py    # tests for security, settings, Sentry, DB wait
 │   └── test_auth.py          # tests for the auth endpoints
-├── Dockerfile                # how the app image is built
+├── Dockerfile                # multi-stage image build
 ├── entrypoint.sh             # container start: wait for DB, migrate, start server
 ├── render.yaml               # Render Blueprint (production deployment)
 ├── docker-compose.yml        # api + PostgreSQL + Redis
@@ -282,7 +291,7 @@ The app is deployed on **[Render](https://render.com)** as a Docker web service.
 
 | File | Purpose |
 |---|---|
-| `Dockerfile` | Production image: pinned dependencies, non-root user, `HEALTHCHECK`, `ENTRYPOINT` |
+| `Dockerfile` | Multi-stage production image: pinned dependencies, non-root user, `HEALTHCHECK`, `ENTRYPOINT` |
 | `entrypoint.sh` | Runs on every container start (see below) |
 | `scripts/wait_for_db.py` | Retries the database connection for about a minute |
 | `scripts/healthcheck.py` | Container health check, using only the standard library |
@@ -337,6 +346,57 @@ Render also checks `GET /health` continuously and restarts the service if it sto
 7. Optional: set `ALLOWED_HOSTS` to the service host name, for example `expense-api-abcd.onrender.com`.
 
 > On the free plan the service sleeps after 15 minutes without traffic, so the first request after a break takes about a minute.
+
+---
+
+## CI/CD Pipeline
+
+Every push and pull request runs the pipeline in [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). Each job starts only if the previous one passed, so broken code never reaches production.
+
+```
+lint  ──►  test  ──►  docker  ──►  deploy (master only)
+```
+
+| Job | What it does |
+|---|---|
+| **lint** | `ruff check` and `ruff format --check` |
+| **test** | Installs the app and runs all pytest tests |
+| **docker** | Builds the image, starts the **real stack** (API + PostgreSQL + Redis) with `docker compose up --wait`, and runs a smoke test: health check, create and read an expense (database, then cache), the translated 404, and the security headers. It also measures the single-stage and multi-stage image sizes |
+| **deploy** | Only for pushes to `master`: calls the Render deploy hook, then waits until `/health` on the live site answers |
+
+### Continuous integration
+
+- Runs on every branch and every pull request, so problems are found before merging.
+- A newer push to the same branch cancels the older run (`concurrency`), which saves time.
+- If the stack fails to start, the job prints all container logs to help debugging.
+- The workflow only has read access to the repository (`permissions: contents: read`).
+
+### Continuous deployment
+
+- Render's own auto-deploy is turned off (`autoDeploy: false` in `render.yaml`), so **only the pipeline** releases new versions, and only after every check has passed.
+- The deploy job uses the GitHub environment `production`, which can be protected with required reviewers.
+- Secrets live in GitHub, never in the repository:
+
+| Name | Type | Value |
+|---|---|---|
+| `RENDER_DEPLOY_HOOK_URL` | Secret | Render dashboard > service > Settings > Deploy Hook |
+| `PRODUCTION_URL` | Variable | The live URL, for example `https://expense-api-abcd.onrender.com` |
+
+If they are not set, the deploy job skips those steps with a warning instead of failing.
+
+### Multi-stage Docker build
+
+The `Dockerfile` uses two stages: a **builder** that installs dependencies into a virtual environment and compiles translations, and a slim **runtime** stage that receives only the results. The pipeline measured:
+
+| Build | Image size |
+|---|---|
+| Single-stage (previous) | 86 MB |
+| Multi-stage, first attempt | 89 MB |
+| Multi-stage (current) | 86 MB |
+
+The final multi-stage image is **the same size** as the single-stage one. The first attempt was bigger because the builder's virtual environment contained its own copy of pip, which the runtime base image already has; creating the venv with `--without-pip` fixed it. All dependencies here are prebuilt wheels, so the gain is small; it becomes large when a dependency must be compiled.
+
+The full comparison of the two approaches is in [`docs/dockerfile-multi-stage.md`](docs/dockerfile-multi-stage.md).
 
 ---
 
