@@ -6,3 +6,5 @@ venv/
 .ruff_cache/
 .pytest_cache/
 .env
+loadtest/results/*.html
+loadtest/results/*_history.csv

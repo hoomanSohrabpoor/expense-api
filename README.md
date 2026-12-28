@@ -23,6 +23,7 @@ It covers the core parts of a real backend: CRUD endpoints, request/response val
 - [Multi-language Support (i18n)](#multi-language-support-i18n)
 - [Error Handling](#error-handling)
 - [Testing](#testing)
+- [Load Testing (Locust)](#load-testing-locust)
 - [Code Quality (Lint and Format)](#code-quality-lint-and-format)
 - [Known Limitations](#known-limitations)
 
@@ -41,6 +42,7 @@ It covers the core parts of a real backend: CRUD endpoints, request/response val
 - **Automated tests** — 46 tests with pytest and TestClient, covering error paths, success paths, and caching
 - **Docker** — Dockerfile and docker-compose with PostgreSQL and Redis, configured through environment variables
 - **Redis cache** — expense reads are cached and cleared on every change; the app still works if Redis is down
+- **Load testing** — Locust scenarios for normal and stress load, with recorded results
 - **Lint and format** — consistent code style enforced with Ruff, with an optional pre-commit hook
 
 ---
@@ -60,6 +62,7 @@ It covers the core parts of a real backend: CRUD endpoints, request/response val
 | Password hashing | passlib + bcrypt |
 | Translations | gettext + Babel |
 | Testing | pytest + TestClient |
+| Load testing | Locust |
 | Containers | Docker + Docker Compose |
 | Lint and format | Ruff |
 
@@ -97,10 +100,15 @@ expense-api/
 ├── .env.example             # template for the .env file
 ├── .gitattributes           # keeps Docker files with Linux line endings
 ├── requirements.txt          # app dependencies (pinned versions)
+├── loadtest/                 # load tests
+│   ├── locustfile.py         # simulated users and their tasks
+│   ├── locust.conf           # default run settings
+│   ├── RESULTS.md            # recorded results and findings
+│   └── results/              # raw CSV results
 ├── alembic.ini               # Alembic configuration
 ├── pyproject.toml            # Ruff and pytest settings
 ├── .pre-commit-config.yaml   # runs Ruff automatically before each commit
-├── requirements-dev.txt      # development tools (Ruff, pre-commit, pytest, httpx)
+├── requirements-dev.txt      # development tools (Ruff, pre-commit, pytest, httpx, Locust)
 └── README.md
 ```
 
@@ -690,6 +698,56 @@ So tests do not depend on each other and can run in any order.
 ### Checking that the tests really work
 
 A test that always passes proves nothing. To confirm these tests catch real problems, the exception handler was temporarily disabled: **14 tests failed**. The same check was done for the cache: removing the cache clearing from `POST /expenses` made the matching test fail. With the code restored, all 46 pass.
+
+---
+
+## Load Testing (Locust)
+
+Load tests check how the API behaves when many users use it at the same time. They use **[Locust](https://locust.io/)**, which simulates users with Python code.
+
+### Simulated users
+
+| User type | Share | What it does |
+|---|---|---|
+| `ExpenseUser` | 80% | Lists, reads, creates, updates and deletes expenses; also requests a missing expense and `/health` |
+| `AuthUser` | 20% | Registers once, then logs in, refreshes its token, tries a wrong password, and logs out |
+
+Inside each user, tasks have weights that match real use: listing and reading expenses happen far more often than deleting them.
+
+Every request checks both the **status code and the response body**. For example, the missing-expense request only counts as a success if it returns `404` with `"code": "expense_not_found"`.
+
+### Run
+
+Start the API, then in another terminal:
+
+```bash
+pip install -r requirements-dev.txt
+locust --config loadtest/locust.conf
+```
+
+`loadtest/locust.conf` runs headless: 30 users, 5 new users per second, for 1 minute, against `http://127.0.0.1:8000`. Override any value on the command line:
+
+```bash
+locust --config loadtest/locust.conf --users 100 --spawn-rate 10 --host https://your-app.example.com
+```
+
+To watch live charts in the browser instead, run `locust -f loadtest/locustfile.py` and open http://localhost:8089.
+
+### Results
+
+| Run | Users | Requests | Failures | Median | 95th % | Requests/s |
+|---|---|---|---|---|---|---|
+| Normal | 30 | 801 | 0 | 18 ms | 280 ms | 14.0 |
+| Stress | 100 | 2,521 | 0 | 31 ms | 280 ms | 43.1 |
+
+Main findings:
+
+- **No errors** at 30 or 100 users.
+- **Login and register are the slowest** (about 280 ms) because bcrypt is deliberately slow. They should be rate-limited.
+- **`GET /expenses` slows down as data grows**, because it returns every expense. Pagination and the Redis cache fix this.
+- **Writes slow down under load on SQLite**, which allows one writer at a time. PostgreSQL (used in Docker) handles this better.
+
+Full analysis and per-endpoint numbers: [`loadtest/RESULTS.md`](loadtest/RESULTS.md).
 
 ---
 
