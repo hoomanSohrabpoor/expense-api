@@ -12,13 +12,15 @@ ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
 # Install dependencies into a virtual environment, so they can be copied
-# to the runtime stage as one folder.
-RUN python -m venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
+# to the runtime stage as one folder. The venv is created WITHOUT its own pip:
+# the base image already has pip, and a second copy would only make the final
+# image bigger. The builder's pip installs into the venv with --python.
+RUN python -m venv --without-pip /opt/venv
 
 WORKDIR /build
 COPY requirements.txt .
-RUN pip install -r requirements.txt
+RUN pip install --python /opt/venv/bin/python -r requirements.txt
+ENV PATH="/opt/venv/bin:$PATH"
 
 # Compile translations (.po -> .mo) here, so the runtime stage only receives the result.
 COPY locales ./locales
