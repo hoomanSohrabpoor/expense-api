@@ -1,0 +1,37 @@
+# Render Blueprint: creates the API and its Redis cache in one step.
+# In the Render dashboard: New > Blueprint > pick this repository.
+# The PostgreSQL database is external (for example Neon); paste its URL when asked.
+
+services:
+  - type: web
+    name: expense-api
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: SECRET_KEY
+        generateValue: true # Render creates a random secret
+      - key: DATABASE_URL
+        sync: false # entered by hand in the dashboard, never stored in git
+      - key: SENTRY_DSN
+        sync: false
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: expense-cache
+          property: connectionString
+      - key: WEB_CONCURRENCY
+        value: "2"
+      - key: CACHE_TTL_SECONDS
+        value: "60"
+
+  - type: keyvalue
+    name: expense-cache
+    plan: free
+    region: frankfurt
+    maxmemoryPolicy: allkeys-lru
+    ipAllowList: [] # reachable only from services inside Render

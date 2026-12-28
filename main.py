@@ -1,4 +1,5 @@
 from fastapi import Depends, FastAPI, Request, Response
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
@@ -14,6 +15,7 @@ from auth import (
     verify_password,
 )
 from cache import ALL_EXPENSES_KEY, Cache, expense_key, get_cache
+from config import ALLOWED_HOSTS, validate_settings
 from database import SessionLocal
 from exceptions import (
     AppError,
@@ -25,8 +27,15 @@ from exceptions import (
 )
 from i18n import get_language, get_translator, translations
 from models import Category, Expense, User
+from monitoring import init_sentry
+from security import add_security_headers
+
+validate_settings()
+init_sentry()
 
 app = FastAPI()
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
+app.middleware("http")(add_security_headers)
 
 
 @app.exception_handler(AppError)

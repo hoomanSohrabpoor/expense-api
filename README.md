@@ -15,6 +15,7 @@ It covers the core parts of a real backend: CRUD endpoints, request/response val
 - [Running the App](#running-the-app)
 - [Configuration](#configuration)
 - [Running with Docker](#running-with-docker)
+- [Production Deployment (Render)](#production-deployment-render)
 - [API Endpoints](#api-endpoints)
 - [Validation](#validation)
 - [Database](#database)
@@ -39,9 +40,10 @@ It covers the core parts of a real backend: CRUD endpoints, request/response val
 - **JWT authentication** — short-lived access token and long-lived refresh token, stored in secure HttpOnly cookies
 - **Multi-language responses** — English and Persian, detected from a query parameter or the `Accept-Language` header
 - **Structured error handling** — custom exception classes and one exception handler that returns every error in the same JSON shape
-- **Automated tests** — 46 tests with pytest and TestClient, covering error paths, success paths, and caching
+- **Automated tests** — 62 tests with pytest and TestClient, covering error paths, success paths, and caching
 - **Docker** — Dockerfile and docker-compose with PostgreSQL and Redis, configured through environment variables
 - **Redis cache** — expense reads are cached and cleared on every change; the app still works if Redis is down
+- **Production ready** — entrypoint script, security headers, HSTS, Sentry monitoring, and a Render Blueprint
 - **Load testing** — Locust scenarios for normal and stress load, with recorded results
 - **Lint and format** — consistent code style enforced with Ruff, with an optional pre-commit hook
 
@@ -64,6 +66,8 @@ It covers the core parts of a real backend: CRUD endpoints, request/response val
 | Testing | pytest + TestClient |
 | Load testing | Locust |
 | Containers | Docker + Docker Compose |
+| Monitoring | Sentry |
+| Hosting | Render (+ Neon PostgreSQL) |
 | Lint and format | Ruff |
 
 ---
@@ -88,13 +92,21 @@ expense-api/
 ├── i18n.py                   # translation loading and language detection
 ├── exceptions.py             # custom error classes
 ├── cache.py                  # optional Redis cache
+├── security.py               # security headers (HSTS and others)
+├── monitoring.py             # Sentry setup
+├── scripts/
+│   ├── wait_for_db.py        # waits until the database accepts connections
+│   └── healthcheck.py        # container health check
 ├── tests/                    # automated tests
 │   ├── conftest.py           # test client with a clean database and a fake Redis
 │   ├── test_exceptions.py    # tests for the error classes
 │   ├── test_expenses.py      # tests for the expense endpoints
 │   ├── test_cache.py         # tests for the Redis cache
+│   ├── test_production.py    # tests for security, settings, Sentry, DB wait
 │   └── test_auth.py          # tests for the auth endpoints
 ├── Dockerfile                # how the app image is built
+├── entrypoint.sh             # container start: wait for DB, migrate, start server
+├── render.yaml               # Render Blueprint (production deployment)
 ├── docker-compose.yml        # api + PostgreSQL + Redis
 ├── .dockerignore             # files kept out of the image
 ├── .env.example             # template for the .env file
@@ -174,8 +186,16 @@ All settings are read from **environment variables** in `config.py`, so the same
 | `REDIS_URL` | empty (cache off) | `redis://redis:6379/0` | Where Redis is; empty turns the cache off |
 | `CACHE_TTL_SECONDS` | `60` | from `.env` | How long cached responses live |
 | `SECRET_KEY` | a development key | from `.env` | Signs the JWT tokens |
+| `ENVIRONMENT` | `development` | `development` | `production` enables strict checks and HSTS |
+| `SENTRY_DSN` | empty (off) | from `.env` | Sentry project address; empty turns monitoring off |
+| `SENTRY_TRACES_SAMPLE_RATE` | `0.1` | from `.env` | Share of requests traced for performance |
+| `ALLOWED_HOSTS` | `*` | from `.env` | Host names the app answers to |
+| `PORT` | `8000` | `8000` | Port the server listens on (set by Render) |
+| `WEB_CONCURRENCY` | `2` | `2` | Number of Uvicorn worker processes |
 
-> The default `SECRET_KEY` is only for local development. Always set a real one in `.env`.
+> The default `SECRET_KEY` is only for local development. With `ENVIRONMENT=production`, the app **refuses to start** unless `SECRET_KEY` is set to a random value of at least 32 characters.
+>
+> Database URLs that start with `postgres://` or `postgresql://` (as given by Render, Neon and Heroku) are converted automatically to use the `psycopg` driver.
 
 Alembic reads the same `DATABASE_URL`, so migrations always run against the same database as the app.
 
@@ -208,8 +228,7 @@ Then open http://localhost:8000/docs, or check http://localhost:8000/health:
 
 1. `db` and `redis` start. Each has a **healthcheck**.
 2. `api` waits until both are healthy (`depends_on: condition: service_healthy`).
-3. `api` runs `alembic upgrade head`, so the PostgreSQL tables are created or updated.
-4. `api` starts Uvicorn on port 8000.
+3. `api` runs `entrypoint.sh`, which waits for the database, runs `alembic upgrade head`, and starts Uvicorn on port 8000.
 
 ### Useful commands
 
@@ -239,6 +258,85 @@ PostgreSQL data is stored in the `postgres_data` volume, so it survives `docker 
 - **Secrets stay out of git:** passwords and the secret key live only in `.env`.
 
 > **Network note:** the images are downloaded from Docker Hub. If Docker Hub is not reachable from your network, configure a registry mirror in Docker's settings.
+
+---
+
+## Production Deployment (Render)
+
+The app is deployed on **[Render](https://render.com)** as a Docker web service.
+
+**Live URL:** _to be added after deployment_
+
+### Architecture
+
+```
+               HTTPS (TLS by Render)
+ client  ───────────────────────────►  Render web service (Docker)
+                                         │  entrypoint.sh → Uvicorn (2 workers)
+                                         ├──► Render Key Value (Redis)   cache, private network
+                                         ├──► Neon PostgreSQL            data, SSL connection
+                                         └──► Sentry                     errors and traces
+```
+
+### Production files
+
+| File | Purpose |
+|---|---|
+| `Dockerfile` | Production image: pinned dependencies, non-root user, `HEALTHCHECK`, `ENTRYPOINT` |
+| `entrypoint.sh` | Runs on every container start (see below) |
+| `scripts/wait_for_db.py` | Retries the database connection for about a minute |
+| `scripts/healthcheck.py` | Container health check, using only the standard library |
+| `render.yaml` | Render Blueprint: the web service and the Redis cache |
+| `security.py` | Security headers |
+| `monitoring.py` | Sentry setup |
+
+### Entrypoint
+
+`entrypoint.sh` runs these steps, and stops at the first error (`set -e`):
+
+1. **Wait for the database.** In the cloud, the app can start before the database is reachable. Running migrations too early would fail.
+2. **Apply migrations** with `alembic upgrade head`, so the schema always matches the code.
+3. **Start Uvicorn** with `exec`, on `$PORT`, with `$WEB_CONCURRENCY` workers. `exec` makes Uvicorn process 1, so it receives the stop signal directly and shuts down cleanly.
+
+### Security and SSL
+
+| Area | What is done |
+|---|---|
+| **HTTPS / TLS** | Render issues and renews the TLS certificate automatically and redirects HTTP to HTTPS |
+| **HSTS** | In production, `Strict-Transport-Security` tells browsers to use HTTPS only, for two years |
+| **Database connection** | The Neon URL includes `sslmode=require`, so data to the database is encrypted too |
+| **Proxy headers** | Uvicorn trusts `X-Forwarded-Proto` from Render, so the app knows requests came over HTTPS |
+| **Security headers** | `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy` on every response |
+| **Server header** | Removed (`--no-server-header`), so the server software is not revealed |
+| **Secrets** | Only in environment variables. `SECRET_KEY` is generated by Render; `DATABASE_URL` and `SENTRY_DSN` are entered in the dashboard (`sync: false`) and never stored in git |
+| **Startup check** | In production the app refuses to start with the default or a short `SECRET_KEY` |
+| **Container** | Runs as a non-root user (`uid 10001`) |
+| **Redis** | `ipAllowList: []` makes the cache reachable only from inside Render's private network |
+| **Cookies** | `HttpOnly`, `Secure`, `SameSite=lax` (see Authentication) |
+| **Host check** | `ALLOWED_HOSTS` can restrict which host names the app answers to |
+
+### Monitoring with Sentry
+
+When `SENTRY_DSN` is set, Sentry records:
+
+- **Unexpected errors (5xx)** with the full stack trace, the endpoint, and the environment. Expected errors such as `404 expense_not_found` are not reported, because they are normal behavior.
+- **Performance traces** for 10% of requests (`SENTRY_TRACES_SAMPLE_RATE=0.1`), showing slow endpoints and database queries.
+
+Personal data is never sent: `send_default_pii=False` keeps out IP addresses and cookies (which hold the JWT tokens), and `max_request_body_size="never"` keeps out request bodies (which hold passwords).
+
+Render also checks `GET /health` continuously and restarts the service if it stops answering.
+
+### Deploy steps
+
+1. **Database (Neon):** create a free project at [neon.tech](https://neon.tech) and copy the connection string (it ends with `?sslmode=require`).
+2. **Sentry:** create a free project at [sentry.io](https://sentry.io) (platform: FastAPI) and copy the DSN.
+3. **Render:** in the dashboard choose **New > Blueprint**, connect this GitHub repository, and select the branch.
+4. Render reads `render.yaml` and asks for `DATABASE_URL` and `SENTRY_DSN`. Paste the two values and click **Apply**.
+5. Render builds the image and starts it. `entrypoint.sh` creates the tables in Neon.
+6. Open `https://<your-service>.onrender.com/health`. It should return `{"status": "ok", "database": "ok", "cache": "ok"}`.
+7. Optional: set `ALLOWED_HOSTS` to the service host name, for example `expense-api-abcd.onrender.com`.
+
+> On the free plan the service sleeps after 15 minutes without traffic, so the first request after a break takes about a minute.
 
 ---
 
@@ -660,7 +758,7 @@ Use `pytest -v` to see the name of every test.
 
 So tests do not depend on each other and can run in any order.
 
-### What is tested (46 tests)
+### What is tested (62 tests)
 
 **Error cases** — the custom exception is raised and handled correctly:
 
@@ -691,13 +789,21 @@ So tests do not depend on each other and can run in any order.
 - The app keeps working when Redis is down
 - `/health` reports `ok` and `unavailable` correctly
 
+**Production** — `tests/test_production.py`:
+
+- Security headers are on every response, including errors; HSTS only in production
+- Production refuses the default or a short `SECRET_KEY`
+- Hosting-provider database URLs are converted to the `psycopg` driver
+- Sentry stays off without a DSN and never sends personal data
+- `wait_for_db` succeeds when the database is up and gives up when it is down
+
 **Boundaries:**
 
 - Invalid input still returns Pydantic's `422`, so the custom handler does not hide validation errors
 
 ### Checking that the tests really work
 
-A test that always passes proves nothing. To confirm these tests catch real problems, the exception handler was temporarily disabled: **14 tests failed**. The same check was done for the cache: removing the cache clearing from `POST /expenses` made the matching test fail. With the code restored, all 46 pass.
+A test that always passes proves nothing. To confirm these tests catch real problems, the exception handler was temporarily disabled: **14 tests failed**. The same check was done for the cache: removing the cache clearing from `POST /expenses` made the matching test fail. With the code restored, all tests pass.
 
 ---
 
@@ -827,7 +933,6 @@ The last two are a good example of why lint warnings need a human check. In `ale
 This is a learning project. These points are known and are the next steps:
 
 - **Expense endpoints are not protected.** They do not require login yet.
-- **A development secret key exists as a fallback.** If `SECRET_KEY` is not set, a default development key is used. Production must always set it.
 - **Migrations run when the container starts.** This is simple and fine for one instance. With several instances, migrations should run once as a separate step.
 - **Expenses are not linked to users yet.** The `user_id` column exists, but expenses are created without an owner because the expense endpoints do not require login.
 - **Validation errors use a different format.** Pydantic's automatic `422` errors keep FastAPI's default shape (`{"detail": [...]}`) instead of the structured error format, and their messages are always in English. Bringing them into the same format needs a handler for `RequestValidationError`.

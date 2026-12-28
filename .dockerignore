@@ -12,3 +12,5 @@ tests/
 docs/
 requirements-dev.txt
 .pre-commit-config.yaml
+loadtest/
+render.yaml
