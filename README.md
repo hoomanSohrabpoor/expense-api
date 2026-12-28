@@ -8,7 +8,7 @@ It covers the core parts of a real backend: CRUD endpoints, request/response val
 
 ---
 
-Version history and the branch of each course exercise: [`CHANGELOG.md`](CHANGELOG.md).
+Version history: [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Table of Contents
 
@@ -31,6 +31,7 @@ Version history and the branch of each course exercise: [`CHANGELOG.md`](CHANGEL
 - [Testing](#testing)
 - [Load Testing (Locust)](#load-testing-locust)
 - [Code Quality (Lint and Format)](#code-quality-lint-and-format)
+- [Architecture](#architecture)
 - [Known Limitations](#known-limitations)
 
 ---
@@ -91,6 +92,7 @@ expense-api/
 │   ├── database-schema.drawio
 │   ├── database-schema.drawio.png
 │   ├── dockerfile-multi-stage.md        # single-stage vs multi-stage research
+│   ├── monolith-vs-microservices.md     # architecture comparison and decision
 │   └── examples/Dockerfile.single-stage # previous Dockerfile, kept for comparison
 ├── locales/                  # translation files
 │   ├── en/LC_MESSAGES/       # English (messages.po / messages.mo)
@@ -132,7 +134,7 @@ expense-api/
 ├── pyproject.toml            # Ruff and pytest settings
 ├── .pre-commit-config.yaml   # runs Ruff automatically before each commit
 ├── requirements-dev.txt      # development tools (Ruff, pre-commit, pytest, httpx, Locust)
-├── CHANGELOG.md              # version history and the branch of each exercise
+├── CHANGELOG.md              # version history
 └── README.md
 ```
 
@@ -991,9 +993,21 @@ The last two are a good example of why lint warnings need a human check. In `ale
 
 ---
 
+## Architecture
+
+The API is a **monolith**: one FastAPI application, one PostgreSQL database, one Redis cache, one Docker image and one deployment.
+
+[`docs/monolith-vs-microservices.md`](docs/monolith-vs-microservices.md) compares monolithic and microservice architectures (structure, security, scalability, cost, testing, deployment and real-world experiences) and explains the decision:
+
+- A monolith fits the current size: one team, a small and well-understood domain, and load tests with no errors at 100 concurrent users.
+- The next step is a **modular monolith** (separate `auth` and `expenses` packages with clear interfaces).
+- A part becomes a separate service only when it has clearly different scaling, release or team needs.
+
+---
+
 ## Known Limitations
 
-This is a learning project. These points are known and are the next steps:
+Known limitations and planned next steps:
 
 - **Expense endpoints are not protected.** They do not require login yet.
 - **Migrations run when the container starts.** This is simple and fine for one instance. With several instances, migrations should run once as a separate step.

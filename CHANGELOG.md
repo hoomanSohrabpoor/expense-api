@@ -3,33 +3,13 @@
 All notable changes to this project are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## Course exercises
-
-Each exercise was done in its own branch. A tag marks the exact state of each branch when the exercise was finished, so it stays unchanged even if the branch moves later.
-
-| # | Exercise | Branch | Tag | In `master` |
-|---|---|---|---|---|
-| 1 | CRUD API | `master` | — | Yes |
-| 2 | Validation with Pydantic | `master` | — | Yes |
-| 3 | Database design, SQLAlchemy, Alembic | `master` | — | Yes |
-| 4 | JWT authentication | `feature/auth` | `exercise/auth` | Yes |
-| 5 | Multi-language support | `feature/i18n` | `exercise/i18n` | Yes |
-| 6 | Lint and reformat | `feature/lint` | `exercise/lint` | Yes |
-| 7 | Error handling and tests | `feature/error-handling` | `exercise/error-handling` | Yes |
-| 8 | Dockerization | `feature/docker` | `exercise/docker` | Yes |
-| 9 | Load testing | `feature/loadtest` | `exercise/loadtest` | Yes |
-| 10 | Production deployment | `feature/production` | `exercise/production` | Yes |
-| 11 | CI/CD | `feature/ci-cd` | `exercise/ci-cd` | Yes |
-| 12 | Monolith vs microservices research | `feature/architecture-doc` | `exercise/architecture-doc` | Not yet |
-
----
-
 ## [1.0.0] - 2026-12-28
 
 First complete release: the API with database, authentication, translations, caching, tests, Docker, production setup and a CI/CD pipeline.
 
 ### Added
 
+- **Architecture decision record** comparing monolithic and microservice architectures, and why this project stays a monolith for now (`docs/monolith-vs-microservices.md`).
 - **CI/CD pipeline** (GitHub Actions): lint, tests, Docker build with a full-stack smoke test against PostgreSQL and Redis, and deployment to Render from `master` through a deploy hook.
 - **Multi-stage Dockerfile**, and a research document comparing single-stage and multi-stage builds with measured image sizes (`docs/dockerfile-multi-stage.md`).
 - **Production setup**: `entrypoint.sh` (wait for the database, run migrations, start Uvicorn with workers), Sentry monitoring without personal data, security headers and HSTS, a startup check that refuses a weak `SECRET_KEY`, and a Render Blueprint (`render.yaml`).
