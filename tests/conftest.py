@@ -66,7 +66,32 @@ def client(db_session_factory, cache):
     main.app.dependency_overrides[main.get_db] = override_get_db
     main.app.dependency_overrides[get_cache] = lambda: cache
 
-    with TestClient(main.app) as test_client:
+    # https, so the client stores and sends back the Secure auth cookies like a browser.
+    with TestClient(main.app, base_url="https://testserver") as test_client:
         yield test_client
 
     main.app.dependency_overrides.clear()
+
+
+def log_in(client, username, password="secret123"):
+    """Register a user and log in. The client keeps the auth cookies."""
+    client.post(
+        "/register", json={"name": username.title(), "username": username, "password": password}
+    )
+    response = client.post("/login", json={"username": username, "password": password})
+    assert response.status_code == 200
+
+
+@pytest.fixture
+def user_client(client):
+    """The test client, logged in as the user "ali" (user ID 1)."""
+    log_in(client, "ali")
+    return client
+
+
+@pytest.fixture
+def other_client(user_client):
+    """A second client on the same database, logged in as another user, "sara"."""
+    with TestClient(main.app, base_url="https://testserver") as other:
+        log_in(other, "sara")
+        yield other

@@ -7,7 +7,7 @@ LOCALES_DIR = Path(__file__).parent / "locales"
 SUPPORTED_LANGUAGES = ["en", "fa"]
 DEFAULT_LANGUAGE = "en"
 
-# بارگذاری همه‌ی ترجمه‌ها یک بار، هنگام شروع برنامه
+# Load every translation once, when the app starts.
 translations = {
     lang: gettext.translation("messages", localedir=LOCALES_DIR, languages=[lang], fallback=True)
     for lang in SUPPORTED_LANGUAGES
@@ -15,7 +15,7 @@ translations = {
 
 
 def parse_accept_language(header: str) -> list[str]:
-    """هدر Accept-Language را به لیست زبان‌ها به ترتیب اولویت تبدیل می‌کند."""
+    """Turn an Accept-Language header into a list of language codes, best first."""
     languages = []
     for part in header.split(","):
         pieces = part.strip().split(";q=")
@@ -31,7 +31,7 @@ def parse_accept_language(header: str) -> list[str]:
 
 
 def get_language(request: Request, lang: str | None = Query(default=None)) -> str:
-    """زبان کاربر را تشخیص می‌دهد: اول از ?lang= بعد از هدر، در غیر این صورت پیش‌فرض."""
+    """Pick the language: first ?lang=, then the Accept-Language header, then the default."""
     if lang:
         code = lang.split("-")[0].lower()
         if code in SUPPORTED_LANGUAGES:
@@ -46,5 +46,5 @@ def get_language(request: Request, lang: str | None = Query(default=None)) -> st
 
 
 def get_translator(language: str = Depends(get_language)):
-    """تابع ترجمه‌ی مخصوص زبان همین درخواست را برمی‌گرداند."""
+    """Return the gettext function for the language of this request."""
     return translations[language].gettext

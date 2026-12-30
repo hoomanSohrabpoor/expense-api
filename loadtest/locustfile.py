@@ -2,7 +2,8 @@
 
 Two kinds of simulated users run at the same time:
 
-- ExpenseUser: the common case. Browses, creates, updates and deletes expenses.
+- ExpenseUser: the common case. Logs in once, then browses, creates, updates and
+               deletes its own expenses.
 - AuthUser:    registers, logs in, refreshes its token and logs out.
 
 Every request checks the status code and the response body, so a request that
@@ -19,6 +20,7 @@ import uuid
 from locust import HttpUser, between, task
 
 CATEGORIES = ["food", "transport", "shopping", "bills", "health"]
+PASSWORD = "load-test-password"
 
 
 def random_expense() -> dict:
@@ -36,6 +38,20 @@ class ExpenseUser(HttpUser):
     wait_time = between(1, 3)
 
     def on_start(self):
+        # Every simulated user has its own account, so it only sees its own expenses.
+        username = f"load_{uuid.uuid4().hex[:12]}"
+        self.client.post(
+            "/register",
+            json={"name": "Load Test", "username": username, "password": PASSWORD},
+            name="POST /register",
+        )
+        response = self.client.post(
+            "/login", json={"username": username, "password": PASSWORD}, name="POST /login"
+        )
+        # The cookie is marked Secure, so the HTTP client will not send it back over
+        # plain http. Send it on every request ourselves.
+        self.client.headers["Cookie"] = f"access_token={response.cookies.get('access_token')}"
+
         self.expense_ids = []
         for _ in range(2):
             self.create_expense()
@@ -63,11 +79,7 @@ class ExpenseUser(HttpUser):
         with self.client.get(
             f"/expenses/{expense_id}", name="GET /expenses/{id}", catch_response=True
         ) as response:
-            if response.status_code == 404:
-                # Another simulated user may have deleted it; that is expected, not a server error.
-                self.expense_ids.remove(expense_id)
-                response.success()
-            elif response.status_code != 200 or response.json()["id"] != expense_id:
+            if response.status_code != 200 or response.json()["id"] != expense_id:
                 response.failure(f"bad expense response: {response.status_code}")
 
     @task(2)
@@ -85,10 +97,7 @@ class ExpenseUser(HttpUser):
             name="PUT /expenses/{id}",
             catch_response=True,
         ) as response:
-            if response.status_code == 404:
-                self.expense_ids.remove(expense_id)
-                response.success()
-            elif response.status_code != 200:
+            if response.status_code != 200:
                 response.failure(f"expected 200, got {response.status_code}")
 
     @task(1)
@@ -99,8 +108,8 @@ class ExpenseUser(HttpUser):
         with self.client.delete(
             f"/expenses/{expense_id}", name="DELETE /expenses/{id}", catch_response=True
         ) as response:
-            if response.status_code not in (200, 404):
-                response.failure(f"expected 200 or 404, got {response.status_code}")
+            if response.status_code != 200:
+                response.failure(f"expected 200, got {response.status_code}")
 
     @task(1)
     def get_missing_expense(self):
@@ -133,7 +142,7 @@ class AuthUser(HttpUser):
 
     def on_start(self):
         self.username = f"load_{uuid.uuid4().hex[:12]}"
-        self.password = "load-test-password"
+        self.password = PASSWORD
         with self.client.post(
             "/register",
             json={"name": "Load Test", "username": self.username, "password": self.password},
@@ -142,7 +151,14 @@ class AuthUser(HttpUser):
         ) as response:
             if response.status_code != 201:
                 response.failure(f"expected 201, got {response.status_code}")
+        self.access_token = None
         self.refresh_token = None
+
+    def keep_tokens(self, response):
+        # The cookies are marked Secure, so the HTTP client will not send them back over
+        # plain http. Keep them ourselves and send them explicitly.
+        self.access_token = response.cookies.get("access_token")
+        self.refresh_token = response.cookies.get("refresh_token")
 
     @task(3)
     def login(self):
@@ -155,9 +171,7 @@ class AuthUser(HttpUser):
             if response.status_code != 200:
                 response.failure(f"expected 200, got {response.status_code}")
                 return
-            # The cookie is marked Secure, so the HTTP client will not send it back over
-            # plain http. Keep it ourselves and send it explicitly to /refresh.
-            self.refresh_token = response.cookies.get("refresh_token")
+            self.keep_tokens(response)
 
     @task(3)
     def refresh(self):
@@ -171,6 +185,9 @@ class AuthUser(HttpUser):
         ) as response:
             if response.status_code != 200:
                 response.failure(f"expected 200, got {response.status_code}")
+                return
+            # Refresh tokens are rotated: the old one is replaced by a new one.
+            self.keep_tokens(response)
 
     @task(1)
     def wrong_password(self):
@@ -187,6 +204,17 @@ class AuthUser(HttpUser):
 
     @task(1)
     def logout(self):
-        with self.client.post("/logout", name="POST /logout", catch_response=True) as response:
+        if not self.access_token:
+            return
+        with self.client.post(
+            "/logout",
+            headers={"Cookie": f"access_token={self.access_token}"},
+            name="POST /logout",
+            catch_response=True,
+        ) as response:
             if response.status_code != 200:
                 response.failure(f"expected 200, got {response.status_code}")
+                return
+            # Logout revokes both tokens, so log in again before the next refresh.
+            self.access_token = None
+            self.refresh_token = None

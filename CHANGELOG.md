@@ -3,17 +3,35 @@
 All notable changes to this project are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.1.0] - 2026-12-30
+
+Expenses now belong to users, and the authentication flow is complete.
+
+### Added
+
+- **Login required for expenses.** All `/expenses` endpoints use a `get_current_user` dependency and return `401` (`not_authenticated` or `invalid_access_token`) without a valid access token.
+- **Per-user expenses.** Every expense has an owner; users only see and change their own expenses. Another user's expense returns `404`, so expense IDs are not revealed.
+- **Refresh token rotation.** `/refresh` returns a new refresh token together with the new access token.
+- **Real logout.** Every token carries the user's `token_version`; logout increases it, so all earlier tokens of that user stop working at once.
+- **Structured validation errors.** Pydantic `422` errors use the same JSON format as every other error (`validation_error`), list every invalid field, and have a translated message.
+- Migration `5b7e2f9a1c4d`: `users.token_version`, and `expenses.user_id` is required and indexed.
+- MIT license.
+- 25 new tests (88 in total), including access control between two users, token revocation, and rejecting tokens signed with another algorithm.
+
+### Changed
+
+- Cache keys include the user ID (`users:{user_id}:expenses`), so cached data is never shared between users.
+- The CI smoke test and the load tests register and log in before using expense endpoints.
+- Code comments are in English everywhere.
+
+### Removed
+
+- Expenses without an owner (created before login was required) are deleted by the migration, because no user could reach them.
 
 ### Security
 
 - Replaced `python-jose` with `PyJWT`. `python-jose` has a critical advisory (GHSA-3qf3-8w2g-rqmx) with no patched version. The app was not affected, because it signs tokens with a secret key (HS256) and only accepts that algorithm, but the dependency is now gone.
 - The default development `SECRET_KEY` is now at least 32 bytes, the minimum recommended for HS256.
-
-### Added
-
-- MIT license.
-- A test that a token signed with a different algorithm is rejected.
 
 ---
 

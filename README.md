@@ -39,14 +39,15 @@ Version history: [`CHANGELOG.md`](CHANGELOG.md).
 ## Features
 
 - **CRUD for expenses** — create, list, read, update, and delete
+- **Per-user data** — expense endpoints require login, and every user sees and changes only their own expenses
 - **Proper HTTP status codes** — `201` on create, `404` when an expense is not found, `401` on auth failures
 - **Validation with Pydantic** — separate input (`ExpenseIn`) and output (`ExpenseOut`) models, field constraints, and regex checks
 - **Relational database** — SQLite with SQLAlchemy ORM and One-to-Many relationships
 - **Database migrations** — managed with Alembic
-- **JWT authentication** — short-lived access token and long-lived refresh token, stored in secure HttpOnly cookies
+- **JWT authentication** — short-lived access token and long-lived refresh token in secure HttpOnly cookies, with refresh token rotation and real logout (old tokens are revoked)
 - **Multi-language responses** — English and Persian, detected from a query parameter or the `Accept-Language` header
-- **Structured error handling** — custom exception classes and one exception handler that returns every error in the same JSON shape
-- **Automated tests** — 63 tests with pytest and TestClient, covering error paths, success paths, and caching
+- **Structured error handling** — custom exception classes and one exception handler that returns every error, including validation errors, in the same JSON shape
+- **Automated tests** — 88 tests with pytest and TestClient, covering error paths, success paths, access control, and caching
 - **Docker** — Dockerfile and docker-compose with PostgreSQL and Redis, configured through environment variables
 - **Redis cache** — expense reads are cached and cleared on every change; the app still works if Redis is down
 - **CI/CD** — GitHub Actions runs lint, tests and a full Docker stack test on every push, and deploys master to Render
@@ -277,9 +278,7 @@ PostgreSQL data is stored in the `postgres_data` volume, so it survives `docker 
 
 ## Production Deployment (Render)
 
-The app is deployed on **[Render](https://render.com)** as a Docker web service.
-
-**Live URL:** _to be added after deployment_
+The app is set up to run on **[Render](https://render.com)** as a Docker web service.
 
 ### Architecture
 
@@ -424,7 +423,7 @@ The full comparison of the two approaches is in [`docs/dockerfile-multi-stage.md
 | PUT | `/expenses/{id}` | Update an expense | `200` |
 | DELETE | `/expenses/{id}` | Delete an expense | `200` |
 
-Requesting an expense that does not exist returns `404`.
+All expense endpoints **require login** (the `access_token` cookie) and work only on the logged-in user's own expenses. Without a valid login they return `401`. Requesting an expense that does not exist, or that belongs to another user, returns `404`.
 
 ### Authentication
 
@@ -432,8 +431,8 @@ Requesting an expense that does not exist returns `404`.
 |---|---|---|
 | POST | `/register` | Create a new user |
 | POST | `/login` | Check credentials and set auth cookies |
-| POST | `/refresh` | Get a new access token using the refresh token |
-| POST | `/logout` | Clear the auth cookies |
+| POST | `/refresh` | Get new access and refresh tokens using the refresh token |
+| POST | `/logout` | Revoke all of the user's tokens and clear the auth cookies |
 
 **Example request body for `POST /expenses`:**
 
@@ -460,7 +459,7 @@ Requesting an expense that does not exist returns `404`.
 
 ## Validation
 
-Input is validated automatically by Pydantic. Invalid input returns `422` before it reaches the endpoint code.
+Input is validated automatically by Pydantic. Invalid input returns `422` in the [structured error format](#error-handling) before it reaches the endpoint code.
 
 ### Expense (`ExpenseIn`)
 
@@ -497,9 +496,9 @@ The schema is documented in the `docs/` folder:
 
 | Table | Columns |
 |---|---|
-| `users` | id (PK), name, username (unique), hashed_password |
+| `users` | id (PK), name, username (unique), hashed_password, token_version |
 | `categories` | id (PK), name |
-| `expenses` | id (PK), description, amount, user_id (FK → users), category_id (FK → categories) |
+| `expenses` | id (PK), description, amount, user_id (FK → users, required, indexed), category_id (FK → categories) |
 
 ### Relationships
 
@@ -507,6 +506,8 @@ The schema is documented in the `docs/` folder:
 - One **category** has many **expenses**
 
 Both are One-to-Many, defined with `ForeignKey` on the `expenses` table and `relationship(..., back_populates=...)` on both sides.
+
+Every expense must have an owner (`user_id` is `NOT NULL`), and `user_id` has an index because every expense query filters by it.
 
 ### Migrations
 
@@ -516,6 +517,16 @@ Whenever `models.py` changes, create and apply a migration:
 alembic revision --autogenerate -m "describe the change"
 alembic upgrade head
 ```
+
+Migration history:
+
+| Revision | Change |
+|---|---|
+| `c3c52fcff17c` | Create the `users`, `categories` and `expenses` tables |
+| `2d03668316a7` | Add `username` and `hashed_password` to `users` |
+| `5b7e2f9a1c4d` | Add `token_version` to `users`; make `expenses.user_id` required and indexed (expenses without an owner are removed first) |
+
+The last migration uses `batch_alter_table`, because SQLite cannot change an existing column directly; Alembic rebuilds the table instead. On PostgreSQL it is a normal `ALTER TABLE`.
 
 The database file (`expenses.db`) is in `.gitignore` and is not committed. The migration files in `alembic/versions/` **are** committed, because they are the history of the schema.
 
@@ -529,8 +540,10 @@ Expense reads are cached in Redis to reduce database work. The database is alway
 
 | Request | Cache key | Cleared by |
 |---|---|---|
-| `GET /expenses` | `expenses:all` | create, update, delete |
-| `GET /expenses/{id}` | `expenses:{id}` | update or delete of that expense |
+| `GET /expenses` | `users:{user_id}:expenses` | create, update, delete by that user |
+| `GET /expenses/{id}` | `users:{user_id}:expenses:{id}` | update or delete of that expense |
+
+Every key includes the user ID, so cached data of one user is never returned to another user.
 
 Each entry expires after `CACHE_TTL_SECONDS` (default 60 seconds).
 
@@ -560,7 +573,7 @@ Deleting the keys on every change means a client never sees stale data after a w
 | Token | Lifetime | Purpose |
 |---|---|---|
 | Access token | 15 minutes | Used for normal API access |
-| Refresh token | 7 days | Used only to get a new access token |
+| Refresh token | 7 days | Used only to get new tokens |
 
 A short-lived access token limits the damage if it leaks. The refresh token renews the session without asking the user to log in again.
 
@@ -569,9 +582,17 @@ A short-lived access token limits the damage if it leaks. The refresh token rene
 ```
 POST /login     → checks password, sets access + refresh cookies
    ...access token expires after 15 minutes...
-POST /refresh   → reads the refresh cookie, sets a new access cookie
-POST /logout    → deletes both cookies
+POST /refresh   → reads the refresh cookie, sets a new access cookie AND a new refresh cookie
+POST /logout    → revokes every token of the user, then deletes both cookies
 ```
+
+Protected endpoints use the `get_current_user` dependency. It reads the `access_token` cookie, checks the token, loads the user, and returns `401` if any step fails.
+
+### Rotation and revocation
+
+- **Rotation:** every call to `/refresh` returns a new refresh token as well, so a refresh token is short-lived in practice.
+- **Revocation:** every user has a `token_version`, and every token carries the version it was created with (`ver` claim). Logout increases the version, so **all** earlier tokens of that user (on every device) stop working immediately, even before they expire.
+- This needs one small database read per request, which is cheap compared with the protection it gives.
 
 ### Why cookies instead of the Authorization header?
 
@@ -595,6 +616,7 @@ POST /logout    → deletes both cookies
 
 - Passwords are hashed with **bcrypt** and are never stored or returned in plain text.
 - Each token has a `type` claim (`access` or `refresh`), so an access token cannot be used to refresh a session.
+- Only `HS256` is accepted when a token is checked, so a token signed with another algorithm is rejected.
 - Tokens are signed with `HS256`. Any change to a token makes its signature invalid.
 - The login error is the same for a wrong username and a wrong password, so an attacker cannot find out which usernames exist.
 
@@ -607,7 +629,9 @@ All auth errors use the structured format described in [Error Handling](#error-h
 | Username already exists | `400` | `username_taken` |
 | Wrong username or password | `401` | `invalid_credentials` |
 | Refresh cookie missing | `401` | `refresh_token_missing` |
-| Token expired, changed, or wrong type | `401` | `invalid_refresh_token` |
+| Refresh token expired, changed, revoked, or wrong type | `401` | `invalid_refresh_token` |
+| Expense endpoint called without login | `401` | `not_authenticated` |
+| Access token expired, changed, revoked, or wrong type | `401` | `invalid_access_token` |
 
 ---
 
@@ -776,6 +800,22 @@ FastAPI calls this handler whenever any `AppError` subclass is raised. It decide
 | `InvalidCredentialsError` | `401` | `invalid_credentials` | `POST /login` |
 | `RefreshTokenMissingError` | `401` | `refresh_token_missing` | `POST /refresh` |
 | `InvalidRefreshTokenError` | `401` | `invalid_refresh_token` | `POST /refresh` |
+| `NotAuthenticatedError` | `401` | `not_authenticated` | all `/expenses` endpoints |
+| `InvalidAccessTokenError` | `401` | `invalid_access_token` | all `/expenses` endpoints |
+| `InvalidRequestError` | `422` | `validation_error` | any request with invalid data |
+
+Validation errors from Pydantic are converted by a handler for `RequestValidationError`, so they use the same format. Every invalid field is listed in `details`:
+
+```json
+{
+  "status": 422,
+  "code": "validation_error",
+  "message": "Invalid request data",
+  "details": {"errors": [{"field": "amount", "message": "Input should be greater than 0"}]}
+}
+```
+
+The top-level `message` is translated; the per-field messages come from Pydantic and stay in English.
 
 ### Why this design
 
@@ -823,7 +863,7 @@ Use `pytest -v` to see the name of every test.
 
 So tests do not depend on each other and can run in any order.
 
-### What is tested (63 tests)
+### What is tested (88 tests)
 
 **Error cases** — the custom exception is raised and handled correctly:
 
@@ -836,6 +876,15 @@ So tests do not depend on each other and can run in any order.
 - Duplicate username returns `400`; wrong login returns `401`
 - The login error is identical for a wrong password and an unknown user
 - Refresh with no cookie, an invalid token, an **access** token, or a token signed with another algorithm returns `401`
+
+**Access control:**
+
+- Every expense endpoint returns `401` without login, and with an invalid access token
+- A user only sees their own expenses in the list
+- Another user's expense returns `404` for read, update and delete, and stays unchanged
+- Cached data is never shared between users
+- `/refresh` replaces both tokens (rotation)
+- After logout, the old access token and the old refresh token are both rejected, and logging in again works
 
 **Success cases** — the exception is **not** triggered on valid requests:
 
@@ -862,9 +911,9 @@ So tests do not depend on each other and can run in any order.
 - Sentry stays off without a DSN and never sends personal data
 - `wait_for_db` succeeds when the database is up and gives up when it is down
 
-**Boundaries:**
+**Validation:**
 
-- Invalid input still returns Pydantic's `422`, so the custom handler does not hide validation errors
+- Invalid input returns `422` in the structured format, listing every invalid field, with a translated message
 
 ### Checking that the tests really work
 
@@ -880,8 +929,8 @@ Load tests check how the API behaves when many users use it at the same time. Th
 
 | User type | Share | What it does |
 |---|---|---|
-| `ExpenseUser` | 80% | Lists, reads, creates, updates and deletes expenses; also requests a missing expense and `/health` |
-| `AuthUser` | 20% | Registers once, then logs in, refreshes its token, tries a wrong password, and logs out |
+| `ExpenseUser` | 80% | Registers and logs in once, then lists, reads, creates, updates and deletes its own expenses; also requests a missing expense and `/health` |
+| `AuthUser` | 20% | Registers once, then logs in, refreshes its tokens (keeping the rotated refresh token), tries a wrong password, and logs out |
 
 Inside each user, tasks have weights that match real use: listing and reading expenses happen far more often than deleting them.
 
@@ -918,7 +967,7 @@ Main findings:
 - **`GET /expenses` slows down as data grows**, because it returns every expense. Pagination and the Redis cache fix this.
 - **Writes slow down under load on SQLite**, which allows one writer at a time. PostgreSQL (used in Docker) handles this better.
 
-Full analysis and per-endpoint numbers: [`loadtest/RESULTS.md`](loadtest/RESULTS.md).
+Full analysis and per-endpoint numbers: [`loadtest/RESULTS.md`](loadtest/RESULTS.md). These results were recorded before expense endpoints required login; a short check after that change (30 users, 40 seconds, 600 requests) also had no failures.
 
 ---
 
@@ -1009,11 +1058,11 @@ The API is a **monolith**: one FastAPI application, one PostgreSQL database, one
 
 Known limitations and planned next steps:
 
-- **Expense endpoints are not protected.** They do not require login yet.
 - **Migrations run when the container starts.** This is simple and fine for one instance. With several instances, migrations should run once as a separate step.
-- **Expenses are not linked to users yet.** The `user_id` column exists, but expenses are created without an owner because the expense endpoints do not require login.
-- **Validation errors use a different format.** Pydantic's automatic `422` errors keep FastAPI's default shape (`{"detail": [...]}`) instead of the structured error format, and their messages are always in English. Bringing them into the same format needs a handler for `RequestValidationError`.
-- **No refresh token rotation or revocation.** A stolen refresh token stays valid until it expires.
+- **No refresh token reuse detection.** Rotation gives a new refresh token on every refresh, but an older refresh token stays valid until it expires or the user logs out. Detecting reuse needs a stored ID for every refresh token.
+- **No rate limiting.** Login and register are slow on purpose (bcrypt) and should be rate-limited before a public launch.
+- **No pagination.** `GET /expenses` returns all of the user's expenses at once.
+- **Validation field messages are English only.** The top-level message is translated, but the per-field messages come from Pydantic.
 
 ---
 

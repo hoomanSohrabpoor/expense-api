@@ -32,3 +32,12 @@ msgstr "توکن دسترسی تمدید شد"
 
 msgid "Logout successful"
 msgstr "خروج با موفقیت انجام شد"
+
+msgid "Not authenticated"
+msgstr "وارد حساب کاربری نشده‌اید"
+
+msgid "Invalid or expired access token"
+msgstr "توکن دسترسی نامعتبر یا منقضی شده است"
+
+msgid "Invalid request data"
+msgstr "داده‌های درخواست نامعتبر است"

@@ -20,7 +20,7 @@ def test_security_headers_are_added(client):
 def test_security_headers_are_added_to_error_responses(client):
     response = client.get("/expenses/999")
 
-    assert response.status_code == 404
+    assert response.status_code == 401
     assert response.headers["X-Frame-Options"] == "DENY"
 
 

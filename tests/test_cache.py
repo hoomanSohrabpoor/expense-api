@@ -1,11 +1,12 @@
 import pytest
 import redis
 
-from cache import ALL_EXPENSES_KEY, Cache, expense_key
+from cache import Cache, expense_key, expense_list_key
 from models import Expense
 from tests.conftest import FakeRedis
 
 EXPENSE = {"description": "lunch", "amount": 25.5, "category": "food"}
+USER_ID = 1  # "ali", the user of user_client
 
 
 @pytest.fixture
@@ -25,20 +26,20 @@ def change_amount_behind_the_cache(db_session_factory, expense_id, amount):
 # --- Reads are served from the cache ---
 
 
-def test_list_is_stored_in_the_cache(client, cache):
-    client.post("/expenses", json=EXPENSE)
+def test_list_is_stored_in_the_cache(user_client, cache):
+    user_client.post("/expenses", json=EXPENSE)
 
-    client.get("/expenses")
+    user_client.get("/expenses")
 
-    assert cache.get(ALL_EXPENSES_KEY)[0]["description"] == "lunch"
+    assert cache.get(expense_list_key(USER_ID))[0]["description"] == "lunch"
 
 
-def test_single_expense_is_served_from_the_cache(client, cache, db_session_factory):
-    expense_id = client.post("/expenses", json=EXPENSE).json()["id"]
-    client.get(f"/expenses/{expense_id}")  # fills the cache
+def test_single_expense_is_served_from_the_cache(user_client, cache, db_session_factory):
+    expense_id = user_client.post("/expenses", json=EXPENSE).json()["id"]
+    user_client.get(f"/expenses/{expense_id}")  # fills the cache
 
     change_amount_behind_the_cache(db_session_factory, expense_id, 999)
-    response = client.get(f"/expenses/{expense_id}")
+    response = user_client.get(f"/expenses/{expense_id}")
 
     assert response.json()["amount"] == 25.5  # old value, so it came from the cache
 
@@ -46,36 +47,36 @@ def test_single_expense_is_served_from_the_cache(client, cache, db_session_facto
 # --- Writes clear the cache, so clients never see stale data ---
 
 
-def test_create_clears_the_list_cache(client, cache):
-    client.post("/expenses", json=EXPENSE)
-    client.get("/expenses")
+def test_create_clears_the_list_cache(user_client, cache):
+    user_client.post("/expenses", json=EXPENSE)
+    user_client.get("/expenses")
 
-    client.post("/expenses", json={**EXPENSE, "description": "taxi"})
+    user_client.post("/expenses", json={**EXPENSE, "description": "taxi"})
 
-    assert cache.get(ALL_EXPENSES_KEY) is None
-    assert len(client.get("/expenses").json()) == 2
-
-
-def test_update_clears_the_cache(client, cache):
-    expense_id = client.post("/expenses", json=EXPENSE).json()["id"]
-    client.get(f"/expenses/{expense_id}")
-    client.get("/expenses")
-
-    client.put(f"/expenses/{expense_id}", json={**EXPENSE, "amount": 40})
-
-    assert cache.get(expense_key(expense_id)) is None
-    assert cache.get(ALL_EXPENSES_KEY) is None
-    assert client.get(f"/expenses/{expense_id}").json()["amount"] == 40
+    assert cache.get(expense_list_key(USER_ID)) is None
+    assert len(user_client.get("/expenses").json()) == 2
 
 
-def test_delete_clears_the_cache(client, cache):
-    expense_id = client.post("/expenses", json=EXPENSE).json()["id"]
-    client.get(f"/expenses/{expense_id}")
+def test_update_clears_the_cache(user_client, cache):
+    expense_id = user_client.post("/expenses", json=EXPENSE).json()["id"]
+    user_client.get(f"/expenses/{expense_id}")
+    user_client.get("/expenses")
 
-    client.delete(f"/expenses/{expense_id}")
+    user_client.put(f"/expenses/{expense_id}", json={**EXPENSE, "amount": 40})
 
-    assert cache.get(expense_key(expense_id)) is None
-    assert client.get(f"/expenses/{expense_id}").status_code == 404
+    assert cache.get(expense_key(USER_ID, expense_id)) is None
+    assert cache.get(expense_list_key(USER_ID)) is None
+    assert user_client.get(f"/expenses/{expense_id}").json()["amount"] == 40
+
+
+def test_delete_clears_the_cache(user_client, cache):
+    expense_id = user_client.post("/expenses", json=EXPENSE).json()["id"]
+    user_client.get(f"/expenses/{expense_id}")
+
+    user_client.delete(f"/expenses/{expense_id}")
+
+    assert cache.get(expense_key(USER_ID, expense_id)) is None
+    assert user_client.get(f"/expenses/{expense_id}").status_code == 404
 
 
 # --- The app keeps working when Redis is down ---
@@ -89,15 +90,24 @@ class BrokenRedis:
         return fail
 
 
-def test_app_works_when_redis_is_down(client, monkeypatch, cache):
+def test_app_works_when_redis_is_down(user_client, monkeypatch, cache):
     monkeypatch.setattr(cache, "client", BrokenRedis())
 
-    created = client.post("/expenses", json=EXPENSE)
-    listed = client.get("/expenses")
+    created = user_client.post("/expenses", json=EXPENSE)
+    listed = user_client.get("/expenses")
 
     assert created.status_code == 201
     assert listed.status_code == 200
     assert len(listed.json()) == 1
+
+
+def test_cached_data_is_never_shared_between_users(user_client, other_client, cache):
+    user_client.post("/expenses", json=EXPENSE)
+    user_client.get("/expenses")  # fills ali's cache
+
+    response = other_client.get("/expenses")
+
+    assert response.json() == []
 
 
 def test_disabled_cache_does_nothing():

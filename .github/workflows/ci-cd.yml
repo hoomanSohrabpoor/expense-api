@@ -72,18 +72,34 @@ jobs:
           curl -fsS http://localhost:8000/health | tee health.json
           python3 -c "import json; d = json.load(open('health.json')); assert d == {'status': 'ok', 'database': 'ok', 'cache': 'ok'}, d"
 
+          echo; echo "--- expenses require login ---"
+          STATUS=$(curl -s -o anonymous.json -w "%{http_code}" http://localhost:8000/expenses)
+          cat anonymous.json
+          test "$STATUS" = "401"
+
+          echo; echo "--- register and log in ---"
+          curl -fsS -X POST http://localhost:8000/register \
+            -H "Content-Type: application/json" \
+            -d '{"name": "Smoke Test", "username": "smoke", "password": "smoke-test-password"}'
+          curl -fsS -D login-headers.txt -o /dev/null -X POST http://localhost:8000/login \
+            -H "Content-Type: application/json" \
+            -d '{"username": "smoke", "password": "smoke-test-password"}'
+          # The cookie is Secure (https only), so send it back explicitly over plain http.
+          TOKEN=$(grep -i "^set-cookie: access_token=" login-headers.txt | sed 's/^[^=]*=//; s/;.*//')
+          AUTH="Cookie: access_token=$TOKEN"
+
           echo; echo "--- create an expense in PostgreSQL ---"
-          curl -fsS -X POST http://localhost:8000/expenses \
+          curl -fsS -X POST http://localhost:8000/expenses -H "$AUTH" \
             -H "Content-Type: application/json" \
             -d '{"description": "lunch", "amount": 25.5, "category": "food"}' | tee created.json
           ID=$(python3 -c "import json; print(json.load(open('created.json'))['id'])")
 
           echo; echo "--- read it back (first from the database, then from Redis) ---"
-          curl -fsS "http://localhost:8000/expenses/$ID"
-          curl -fsS "http://localhost:8000/expenses/$ID"
+          curl -fsS -H "$AUTH" "http://localhost:8000/expenses/$ID"
+          curl -fsS -H "$AUTH" "http://localhost:8000/expenses/$ID"
 
           echo; echo "--- structured, translated 404 ---"
-          STATUS=$(curl -s -o missing.json -w "%{http_code}" "http://localhost:8000/expenses/999999?lang=fa")
+          STATUS=$(curl -s -o missing.json -w "%{http_code}" -H "$AUTH" "http://localhost:8000/expenses/999999?lang=fa")
           cat missing.json
           test "$STATUS" = "404"
           grep -q '"code":"expense_not_found"' missing.json

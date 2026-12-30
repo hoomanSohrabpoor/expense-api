@@ -32,3 +32,12 @@ msgstr "Access token refreshed"
 
 msgid "Logout successful"
 msgstr "Logout successful"
+
+msgid "Not authenticated"
+msgstr "Not authenticated"
+
+msgid "Invalid or expired access token"
+msgstr "Invalid or expired access token"
+
+msgid "Invalid request data"
+msgstr "Invalid request data"

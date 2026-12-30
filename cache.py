@@ -14,11 +14,15 @@ from config import CACHE_TTL_SECONDS, REDIS_URL
 
 logger = logging.getLogger(__name__)
 
-ALL_EXPENSES_KEY = "expenses:all"
+# Keys include the user ID, so one user's cached data is never served to another user.
 
 
-def expense_key(expense_id: int) -> str:
-    return f"expenses:{expense_id}"
+def expense_list_key(user_id: int) -> str:
+    return f"users:{user_id}:expenses"
+
+
+def expense_key(user_id: int, expense_id: int) -> str:
+    return f"users:{user_id}:expenses:{expense_id}"
 
 
 class Cache:

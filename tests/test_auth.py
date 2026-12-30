@@ -116,6 +116,7 @@ def test_login_success_sets_both_cookies(client):
 
 
 def test_refresh_success(client):
+    register(client)
     refresh_token = create_refresh_token("ali")
 
     response = client.post("/refresh", headers={"Cookie": f"refresh_token={refresh_token}"})
@@ -129,3 +130,55 @@ def test_logout(client):
 
     assert response.status_code == 200
     assert response.json() == {"detail": "Logout successful"}
+
+
+def test_refresh_replaces_both_tokens(user_client):
+    response = user_client.post("/refresh")
+
+    assert response.status_code == 200
+    cookies = " ".join(response.headers.get_list("set-cookie"))
+    assert "access_token=" in cookies
+    assert "refresh_token=" in cookies
+
+
+# --- Logout revokes tokens ---
+
+
+def test_logout_revokes_the_old_access_token(user_client):
+    old_access_token = user_client.cookies.get("access_token")
+    assert old_access_token
+    user_client.post("/logout")
+
+    response = user_client.get("/expenses", headers={"Cookie": f"access_token={old_access_token}"})
+
+    assert response.status_code == 401
+    assert response.json()["code"] == "invalid_access_token"
+
+
+def test_logout_revokes_the_old_refresh_token(user_client):
+    old_refresh_token = user_client.cookies.get("refresh_token")
+    assert old_refresh_token
+    user_client.post("/logout")
+
+    response = user_client.post(
+        "/refresh", headers={"Cookie": f"refresh_token={old_refresh_token}"}
+    )
+
+    assert response.status_code == 401
+    assert response.json()["code"] == "invalid_refresh_token"
+
+
+def test_login_after_logout_works_again(user_client):
+    user_client.post("/logout")
+
+    user_client.post("/login", json={"username": "ali", "password": "secret123"})
+
+    assert user_client.get("/expenses").status_code == 200
+
+
+def test_refresh_token_of_an_unknown_user_is_rejected(client):
+    token = create_refresh_token("ghost")
+
+    response = client.post("/refresh", headers={"Cookie": f"refresh_token={token}"})
+
+    assert response.status_code == 401

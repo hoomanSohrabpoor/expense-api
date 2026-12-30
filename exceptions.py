@@ -55,3 +55,21 @@ class InvalidRefreshTokenError(AppError):
     status_code = 401
     code = "invalid_refresh_token"
     message = "Invalid or expired refresh token"
+
+
+class NotAuthenticatedError(AppError):
+    status_code = 401
+    code = "not_authenticated"
+    message = "Not authenticated"
+
+
+class InvalidAccessTokenError(AppError):
+    status_code = 401
+    code = "invalid_access_token"
+    message = "Invalid or expired access token"
+
+
+class InvalidRequestError(AppError):
+    status_code = 422
+    code = "validation_error"
+    message = "Invalid request data"

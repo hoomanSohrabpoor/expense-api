@@ -11,6 +11,8 @@ class User(Base):
     name = Column(String)
     username = Column(String, unique=True, index=True)
     hashed_password = Column(String)
+    # Part of every token. Increasing it (on logout) makes all older tokens invalid.
+    token_version = Column(Integer, nullable=False, default=0, server_default="0")
 
     expenses = relationship("Expense", back_populates="user")
 
@@ -30,7 +32,7 @@ class Expense(Base):
     id = Column(Integer, primary_key=True)
     description = Column(String)
     amount = Column(Float)
-    user_id = Column(Integer, ForeignKey("users.id"))
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     category_id = Column(Integer, ForeignKey("categories.id"))
 
     user = relationship("User", back_populates="expenses")

@@ -25,7 +25,7 @@ def test_expense_not_found_error_can_be_raised_and_caught():
 
 @pytest.mark.parametrize("error_class", ALL_ERRORS, ids=lambda cls: cls.__name__)
 def test_every_error_is_a_client_or_auth_error(error_class):
-    assert error_class.status_code in {400, 401, 404}
+    assert error_class.status_code in {400, 401, 404, 422}
     assert error_class.code != AppError.code
 
 
