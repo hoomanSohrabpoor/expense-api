@@ -3,6 +3,16 @@
 All notable changes to this project are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Security policy (`SECURITY.md`) with private vulnerability reporting.
+- Dependabot version updates for Python packages, GitHub Actions and the Docker base image, grouped into one pull request per month.
+- CodeQL code scanning.
+
+---
+
 ## [1.1.0] - 2026-12-30
 
 Expenses now belong to users, and the authentication flow is complete.
